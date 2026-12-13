@@ -24,3 +24,11 @@ save_backups/
 
 # Superseded by Loader.cpp + Core.cpp
 DR2AP.cpp
+
+# Release zips are attached to GitHub releases, not committed; the sample YAML is kept
+release/*
+!release/Dead Rising 2.yaml
+*.zip
+
+# Personal test settings (the sample is release/Dead Rising 2.yaml)
+apworld/*.yaml

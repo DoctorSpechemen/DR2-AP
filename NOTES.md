@@ -12,7 +12,7 @@ addresses should be replaced with pattern searches, the way ClownDR2Fix finds it
 - Archive format: header (`magic, ?, file size, entry count, index offset, names offset`), then
   28-byte entries (`name offset, hash, packed size, unpacked size, data offset, alignment 0x800, flag`).
   Each packed file is a 4-byte big-endian unpacked size followed by a zlib stream (window 4096).
-- `tools/unpack.py` and `tools/repack.py` in this folder handle it (Python 3, no extra packages).
+- `apworld/dr2/Patch.py` reads and rewrites it.
   An unmodified round trip is byte-identical.
 - `missions.txt` is the script language: 324 mission definitions. `items.txt` defines every item.
 - Confirmed in game: item placement edits (drill bucket in `safehouse.txt`) apply to existing saves.
@@ -136,7 +136,7 @@ Other actions that exist in the script language and so have handlers in the game
 `cMissionObjectiveEvent` (a mission can wait for a named event).
 
 Plan that follows from this: the mod adds its own mission (`AP_Bridge`, appended to `missions.txt` by
-`tools/build_ap_mission.py`) holding one action per trap, each behind a named event (`AP_Drop`, `AP_Rage`,
+`apworld/dr2/BridgeMission.py`) holding one action per trap, each behind a named event (`AP_Drop`, `AP_Rage`,
 `AP_Call`, `AP_Horde`, `AP_Looters`, `AP_Tele1` to `AP_Tele7`). The plugin then needs only one thing from the
 game: a way to send a named event, or to run one of those action objects directly. Case gates can use the same
 idea (a case's countdown mission waits for an event such as `AP_Case2`).
@@ -147,7 +147,7 @@ also on an existing save?) and must be removed before release.
 ## Text table
 
 `data/frontend/str_en.bcs`: `uint32 count`, ids (ascending), offsets, zero-ended UTF-8 texts, zero padding.
-`tools/strings_tool.py` rebuilds it byte for byte and can add texts. Added for the phone trap: 88801 "AP",
+`apworld/dr2/GameText.py` rebuilds it byte for byte and adds the mod's texts. Added for the phone trap: 88801 "AP",
 88802 "Sorry, wrong number.".
 
 ## Survivors and psychopaths
@@ -157,7 +157,7 @@ also on an existing save?) and must be removed before release.
 with the clock time their mission opens. Some survivors exist in several outfits (`srv_jack_0` ... `srv_jack_4`);
 the plugin treats them as one person.
 
-## Core 1.10 (the Archipelago link)
+## Core 1.14 (the Archipelago link)
 
 See the top of `Ap.inc`. Confirmed in game on 2026-11-15: item delivery, kill / level / case / survivor /
 Zombrex checks, DeathLink both ways, Naked trap, Wrong Number call, the zombie spawn, the follower count.
@@ -241,34 +241,3 @@ One file holds everything: `<Steam>\userdata\<steam id>\45740\remote\DR2SAVE.DR2
 compressed, mostly zeros, no mission names in it). `Documents\My Games\Dead Rising 2\saves` is empty on
 the Steam version. Steam Cloud tracks the file (`remotecache.vdf` beside it), so any swapping of saves per
 multiworld has to happen while the game is closed. A backup from 2026-11-15 is in `save_backups`.
-
-## From a cheat table for another build of the game (read 2026-11-15, nothing proven on ours yet)
-
-The table was written for a different executable, so its addresses do not apply, but the offsets inside
-objects and the byte runs it patches should carry over. `pattern <bytes>` finds a byte run in our game.
-
-Stats block (the same block as ours: kills at `+0x38` and health at `+0x2C` match):
-
-| Offset | What | Most |
-|---|---|---|
-| `+0x54` | attack upgrades | 7 |
-| `+0x58` | speed upgrades | 3 |
-| `+0x5C` | health blocks | 12 |
-| `+0x60` | item (inventory) slots | 12 |
-| `+0x64` | throwing distance upgrades | 5 |
-| `+0x70` | money | |
-
-`slots` shows these; `slots health 6` writes one.
-
-Byte runs to look for:
-
-| Bytes | What the table says it is |
-|---|---|
-| `01 51 20 01 41 1C` | the game clock being advanced (`add [ecx+20],edx` / `add [ecx+1C],eax`): the clock object is `ecx` |
-| `8B 48 18 8D 0C D1` | reads the hour of day from `[eax+18]` |
-| `F3 0F 11 41 4C` | writes an enemy's health (`[ecx+4C]`, a float) when it is hit |
-| `D9 80 08 02 00 00` | reads a survivor's health (`[eax+208]`, a float) |
-| `83 83 A0 00 00 00 01` | counts up a survivor's anger at Chuck (`[ebx+A0]`) |
-| `D9 41 2C 5E 59` | reads Chuck's health |
-| `F3 0F 10 05 ?? ?? ?? ?? ` near a float 110 | Chuck's run speed, a single global float |
-
