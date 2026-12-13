@@ -17,8 +17,12 @@ the multiworld's saves are in place. /saveswap shows the state and turns it on o
 
 The tracker page (Tracker.py) is served on this computer only; /tracker opens it in the web browser.
 
-Start it from the Archipelago Launcher ("Dead Rising 2 Client") or run it directly. Set the game folder with
-/gamedir <path> if the game is not in the default Steam folder.
+Setting up (Patch.py): the first time the client starts with the game closed, it patches the game's data (the
+mod's hidden mission, the gift basket shops, the texts), keeping the originals; it patches again by itself when a new
+version of the mod changes them. /unpatch puts the originals back.
+
+Start it from the Archipelago Launcher ("Dead Rising 2 Client"). Set the game folder with /gamedir <path> if the game
+is not in the default Steam folder.
 """
 import asyncio
 import collections
@@ -33,6 +37,7 @@ from MultiServer import mark_raw
 from NetUtils import ClientStatus
 
 from .Data import GAME_NAME, PAWNSHOP_BOXES, ZOMBREX_ITEM
+from . import Patch
 from .GameText import box_label, weapon_labels, write_texts
 from .Locations import location_name_to_id, location_table
 from .Saves import SaveSwap, game_running
@@ -124,6 +129,23 @@ class DR2CommandProcessor(ClientCommandProcessor):
         return True
 
     @mark_raw
+    def _cmd_unpatch(self) -> bool:
+        """Put the game's own files back, to play Dead Rising 2 without the mod: /unpatch"""
+        ctx = self.ctx
+        if SAVE_SWAP_WORKS_HERE and game_running():
+            logger.warning("Close the game first, then type /unpatch again.")
+            return False
+        try:
+            put_back = Patch.restore(ctx.game_dir)
+        except OSError as e:
+            logger.error(f"The game's files could not be put back: {e}")
+            return False
+        ctx.auto_patch, ctx.patched_dir = False, None
+        logger.info(("The game's own files are back. " if put_back else "Nothing to put back. ")
+                    + "To remove the mod completely, also delete the files you copied into the game folder. "
+                      "The client sets the game up again the next time it starts.")
+        return True
+
     def _cmd_sendcheck(self, name: str = "") -> bool:
         """Send a check the game missed. Part of the name is enough: /sendcheck esther"""
         name = name.strip().strip('"\'').strip()
@@ -201,6 +223,39 @@ class DR2Context(CommonContext):
         self.box_labels_said = False
         self.save_swap: bool = bool(Utils.persistent_load().get("client", {}).get("dr2_save_swap", True))
         self.saves_said: typing.Tuple[str, float] = ("", 0.0)
+        self.auto_patch = True                       # off after /unpatch, until the client is restarted
+        self.patched_dir: typing.Optional[str] = None   # the game folder known to be set up
+        self.said: typing.Set[str] = set()
+
+    def game_ready(self) -> bool:
+        """True when the game is set up for Archipelago, patching it first if it needs it and is closed."""
+        if self.patched_dir == self.game_dir:
+            return True
+        if not self.auto_patch or not game_folder_ok(self.game_dir):
+            return False
+        if Patch.is_patched(self.game_dir):
+            self.patched_dir = self.game_dir
+            return True
+        if SAVE_SWAP_WORKS_HERE and game_running():
+            self.say_once("patch-wait", "Close Dead Rising 2 so the client can set it up for Archipelago (only needed once).")
+            return False
+        try:
+            Patch.patch(self.game_dir)
+        except PermissionError:
+            self.say_once("patch-denied", "Windows did not let the client change the game's files. Make sure the game is "
+                          "closed; if it is, close the client and run the Archipelago Launcher as administrator once.", error=True)
+            return False
+        except Exception as e:   # never stop the client over this: say what went wrong, once
+            self.say_once(f"patch-error {e}", f"The game could not be set up: {e}", error=True)
+            return False
+        self.patched_dir = self.game_dir
+        logger.info("The game is set up for Archipelago.")
+        return True
+
+    def say_once(self, key: str, text: str, error: bool = False) -> None:
+        if key not in self.said:
+            self.said.add(key)
+            (logger.error if error else logger.info)(text)
 
     def path(self, name: str) -> str:
         return os.path.join(self.game_dir, name)
@@ -543,9 +598,16 @@ class DR2Context(CommonContext):
 
 
 async def game_loop(ctx: DR2Context) -> None:
+    await asyncio.sleep(1.0)   # let the window open first, so what happens next shows in it
+    try:   # a client that was closed while the game still ran left a multiworld's saves in the game
+        if SAVE_SWAP_WORKS_HERE and os.path.isdir(ctx.game_dir) and ctx.saves().active() is not None:
+            ctx.saves().swap_out()
+    except OSError as e:
+        logger.error(f"Saves could not be swapped back: {e}")
     while not ctx.exit_event.is_set():
         try:
-            if ctx.server and ctx.slot is not None and ctx.room_seed and os.path.isdir(ctx.game_dir) and ctx.saves_ready():
+            ready = ctx.game_ready()
+            if ready and ctx.server and ctx.slot is not None and ctx.room_seed and ctx.saves_ready():
                 ctx.write_items()
                 try:   # keep the items file fresh: the plugin only acts while a client is alive
                     os.utime(ctx.path(ITEMS_FILE))
@@ -553,7 +615,7 @@ async def game_loop(ctx: DR2Context) -> None:
                     pass
                 await ctx.read_outbox()
                 await ctx.send_deaths()
-            if ctx.server and ctx.slot is not None:
+            if ready and ctx.server and ctx.slot is not None:
                 ctx.update_box_labels()
             ctx.update_tracker()
         except Exception as e:  # keep the bridge alive whatever happens
@@ -567,11 +629,6 @@ def launch(*args: str) -> None:
         ctx.server_task = asyncio.create_task(server_loop(ctx), name="server loop")
         loop = asyncio.create_task(game_loop(ctx), name="DR2 game loop")
         ctx.tracker.start()
-        try:   # a client that was closed while the game still ran left a multiworld's saves in the game
-            if SAVE_SWAP_WORKS_HERE and os.path.isdir(ctx.game_dir) and ctx.saves().active() is not None:
-                ctx.saves().swap_out()
-        except OSError as e:
-            logger.error(f"Saves could not be swapped back: {e}")
         if gui_enabled:
             ctx.run_gui()
         ctx.run_cli()

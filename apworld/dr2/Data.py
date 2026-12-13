@@ -335,7 +335,7 @@ SPRAY_POSTER_PLACES = [
 ]
 
 # Key items that arrive as items. The value is the game's own key item id. The three vehicle keys are taken out of
-# the pawnshops by tools/build_ap_mission.py (their price is set to 0, the game's own way of saying "not sold here").
+# the pawnshops by BridgeMission.py (their price is set to 0, the game's own way of saying "not sold here").
 # The Maintenance Room Key has its id kept here, but is not placed yet: the game still hands it over in its
 # combo-weapon lesson, and that has to be stopped (and seen not to stall the story) first.
 VEHICLE_KEYS = {"Sports Car Key": 85022, "SUV Key": 85023, "Chopper Key": 85024}
@@ -408,7 +408,7 @@ MOVE_ITEMS = {move_item(name): number for name, number in MOVES}
 PROGRESSION_ITEMS = set(CASE_GATE_ITEMS.values()) | {PROGRESSIVE_GATE}   # stat upgrades are "useful" since 2026-11-24
 PROGRESSION_ITEMS = set(PROGRESSION_ITEMS) | {"Maintenance Room Key"}   # an early one, once it is placed
 
-# Pawnshop gift boxes: twenty shelf places, five in each pawnshop, turned into gift boxes by tools/build_ap_shops.py.
+# Pawnshop gift boxes: twenty shelf places, five in each pawnshop, turned into gift boxes by Patch.py.
 # Each row: the tracker zone, the check's name, the game's shelf prop, the item the game hands over when the place
 # is bought (the price hangs on that name, and it is the same in every shop and on every day), and the price.
 # Every price is different, also after the game's own discounts, because the plugin knows a purchase by the money
@@ -443,7 +443,7 @@ BOX_TEXT_BASE = 88806
 # PAWNSHOP_BOXES order): with gift boxes off, each box is labelled "<weapon> Gift Basket".
 BOX_WEAPON_TEXTS = [50352, 50298, 50796, 50749, 50746, 50737, 50271, 50838, 50395, 50832,
                     50738, 50324, 50835, 50291, 50747, 50739, 50353, 50384, 50825, 50741]
-# The texts the mod adds to the game's text table (tools/patch_game.py writes the same).
+# The texts the mod adds to the game's text table (GameText.py writes them).
 GAME_TEXTS = {88801: "Mr. Archipelago", 88802: "Frank?", 88803: "No? This is Chuck.", 88804: "My bad, wrong number.",
               88805: "Archipelago Gift Basket"}
 GAME_TEXTS.update({BOX_TEXT_BASE + i: "Archipelago Gift Basket" for i in range(len(PAWNSHOP_BOXES))})

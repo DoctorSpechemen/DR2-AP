@@ -54,7 +54,7 @@ def main(data_path: str, out_path: str) -> None:
         out.append(f"    {{ {c_string(internal)}, {c_string(d.survivor_location(full_name))} }},")
     out.append("};")
     out.append("")
-    out.append("// Counters in the mod's mission that go off when a poster is examined (tools/build_ap_mission.py).")
+    out.append("// Counters in the mod's mission that go off when a poster is examined (apworld/dr2/BridgeMission.py).")
     out.append("struct ApCounterCheck { const char* counter; const char* location; };")
     out.append("static const ApCounterCheck kApCounterChecks[] = {")
     for event, name in d.MOVIE_POSTERS:
@@ -142,12 +142,6 @@ def main(data_path: str, out_path: str) -> None:
     with open(out_path, "w", encoding="ascii", newline="\r\n") as f:
         f.write("\n".join(out))
     print(f"wrote {out_path}: {len(d.CASES)} cases, {len(d.PSYCHOPATHS)} psychopaths, {len(d.SURVIVORS)} survivors")
-    # The installer (patch_game.py) builds the gift box shops without the apworld beside it: it reads this list.
-    import json
-    boxes_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shop_boxes.json")
-    with open(boxes_path, "w", encoding="utf-8") as handle:
-        json.dump([list(row) for row in d.PAWNSHOP_BOXES], handle, indent=1)
-
 
 
 if __name__ == "__main__":

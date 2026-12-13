@@ -5,7 +5,7 @@ Layout: uint32 count, then count ids (ascending), then count offsets from the st
 up padding and the file keeps its size. The game reads this file once, when it starts: it may only be written
 while the game is closed.
 
-The installer (tools/patch_game.py) keeps the untouched table as str_en.bcs.original; every write here starts
+The client (Patch.py) keeps the untouched table as str_en.bcs.original; every write here starts
 from that copy, so writing again and again never piles anything up.
 """
 import os

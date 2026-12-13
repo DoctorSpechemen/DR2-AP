@@ -37,12 +37,6 @@ class CaseGateItems(DefaultOnToggle):
     display_name = "Case Gate Items"
 
 
-class SecondClock(DefaultOnToggle):
-    """Only matters with Case Gate Items. While the clock is stopped at a gate, survivor and psychopath missions
-    from that stretch of time still come up, so there is something to do while you wait."""
-    display_name = "Second Clock At Case Gates"
-
-
 class SurvivorsNeverExpire(DefaultOnToggle):
     """On: survivor and psychopath missions never time out (survivors can still die). New ones come up as you
     finish the ones you have.
@@ -214,7 +208,6 @@ class DR2Options(PerGameCommonOptions):
     goal: Goal
     timer_mode: TimerMode
     case_gate_items: CaseGateItems
-    second_clock: SecondClock
     survivors_never_expire: SurvivorsNeverExpire
     include_psychopaths: IncludePsychopaths
     include_survivors: IncludeSurvivors
@@ -242,7 +235,7 @@ class DR2Options(PerGameCommonOptions):
 
 # Sections of the template YAML and the WebHost options page. Options not listed here land in "Game Options".
 dr2_option_groups = [
-    OptionGroup("Game Options", [Goal, TimerMode, CaseGateItems, SecondClock, SurvivorsNeverExpire, ProgressionBalancing, Accessibility]),
+    OptionGroup("Game Options", [Goal, TimerMode, CaseGateItems, SurvivorsNeverExpire, ProgressionBalancing, Accessibility]),
     OptionGroup("Checks", [IncludePsychopaths, IncludeSurvivors, IncludeKateyGifts, IncludeMoviePosters, KillMilestones,
                            LevelChecks, ZombrexChecks, ZombrexPosterChecks, PawnshopGiftBoxes]),
     OptionGroup("Items", [LevelUpStats, HealthUpgrades, InventorySlots, AttackUpgrades, SpeedUpgrades, ThrowUpgrades,

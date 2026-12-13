@@ -1,0 +1,42 @@
+# Dead Rising 2 - Beta 1.0 sample settings. Everything here is the default except the name.
+name: Chuck
+game: Dead Rising 2
+description: DR2AP Beta 1.0 defaults
+Dead Rising 2:
+  # Game Options
+  goal: the_facts                 # the_facts or overtime
+  timer_mode: vanilla             # vanilla or slowed
+  case_gate_items: true           # six Progressive Case Gates, each opens the next case
+  survivors_never_expire: true    # off: missed survivors and psychos need a load from save
+  progression_balancing: 50
+  accessibility: full
+
+  # Checks
+  include_psychopaths: true
+  include_survivors: true
+  include_katey_gifts: true
+  include_movie_posters: true
+  kill_milestones: 8              # 0 to 8
+  level_checks: 20                # 0 to 49; past about 35 may not be reached in one run
+  zombrex_checks: 4               # 0 to 8
+  zombrex_poster_checks: 15       # 0 to 33
+  pawnshop_gift_boxes: true
+
+  # Items
+  level_up_stats: false           # for a vanilla feel: true, and the five upgrade counts at 0
+  health_upgrades: 8
+  inventory_slots: 8
+  attack_upgrades: 6
+  speed_upgrades: 3
+  throw_upgrades: 4
+  combo_cards_as_items: false     # experimental
+  moves_as_items: false           # experimental
+
+  # Traps
+  trap_percentage: 10
+  naked_trap_weight: 6
+  ambush_trap_weight: 10
+  wrong_number_trap_weight: 5
+
+  # Multiplayer
+  death_link: false

@@ -14,8 +14,9 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 > **This project is made with heavy use of AI.** It was built by DoctorSpechemen working with Claude, an AI model
 > made by Anthropic.
 >
-> - About 75% AI, 25% human.** The idea, the design decisions and all in-game testing
-
+> - **Overall project: about 75% AI, 25% human.** The idea, the design decisions and all in-game testing are the
+>   human's.
+> - **Code: about 90% AI, 10% human.** The code, tools and tests were written by the AI.
 
 ## Install
 
@@ -64,6 +65,15 @@ Dead Rising 2 runs on a 72-hour clock. This mod changes how it works so nothing 
 - **Traps:** Naked, Ambush, Wrong Number
 - **Goals:** The Facts or Overtime
 - **DeathLink**, and a tracker page (type `/tracker` in the client)
+
+## If something goes wrong
+
+- **The client can't find the game:** type `/gamedir` followed by your Dead Rising 2 folder.
+- **The game won't start after installing:** install the
+  [Microsoft Visual C++ Redistributable (x86)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist),
+  which ClownDR2Fix needs.
+- **The client says the game's data file could not be read:** in Steam, verify the game's files, then open the client
+  again.
 
 More help, client commands and known issues: [setup guide](apworld/dr2/docs/setup_en.md).
 

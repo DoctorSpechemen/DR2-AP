@@ -1,71 +1,74 @@
-# Dead Rising 2 (PC) setup guide
-
-**Beta 1.0.** Solo and group multiworlds have been played from new saves.
+# Dead Rising 2 setup guide
 
 ## What you need
 
-- Dead Rising 2 on Steam (PC).
-- Archipelago 0.6.8.
-- ClownDR2Fix installed in the game folder (it brings `dinput8.dll`, the plugin loader).
-- The DR2AP files in the game folder: `DR2Fix.asi`, `DR2AP.asi`, `DR2AP_core.dll`, `dr2_ap_chime.wav`.
-- Your game files patched once with `tools\patch_game.bat` from the DR2AP release.
+- Dead Rising 2 on Steam (PC), with **Steam Cloud turned off** for it (right-click the game, Properties, General)
+- Archipelago 0.6.8
+- The DR2AP release zip
 
-## Playing
+## Install
 
-1. Install `dr2.apworld` (double-click it, or "Install APWorld" in the Launcher) and generate a game as usual.
-2. With the game closed, open the Archipelago Launcher and start **Dead Rising 2 Client**. Connect to your room.
+1. Copy everything in the zip's `game` folder into your Dead Rising 2 folder. ClownDR2Fix is included.
+2. Double-click `dr2.apworld` to install it.
+
+## Play
+
+1. Edit `Dead Rising 2.yaml` (at least your name), then generate and host as usual.
+2. **With the game closed**, open **Dead Rising 2 Client** from the Archipelago Launcher and connect. The first
+   time, it sets the game up for you (a second or two). If your game isn't in the usual Steam folder, type
+   `/gamedir` followed by the game's folder.
 3. Wait for "Saves swapped" in the client, then start the game and choose **New Game**.
-4. When you are done, **close the game first, then the client**. That is when your own saves are put back.
+4. Keep the client open while you play. When you're done, **close the game first, then the client.**
 
 ## Your saves
 
-The game keeps all its save slots in one file. When the client connects it puts your own save file away and gives
-the multiworld its own, so nothing from another run or from your normal game can mix in. When you close the client
-your own saves are put back. This only happens while the game is closed. If you closed the client with the game
-still running, your own saves come back the next time you open the client with the game closed (it does not need to
-connect). Every file that is moved is also copied to `dr2_ap_saves\backups` in the game folder.
+Each multiworld gets its own save file, and your own saves are put away while you play.
 
-**Turn off Steam Cloud for Dead Rising 2** (Steam, right-click the game, Properties, General). With it on, Steam can
-put the wrong save file back when the game starts.
-
-If Steam asks which save to keep ("Cloud conflict"), keep the one on this computer. `/saveswap off` turns the
-swap off; then use a new save for every multiworld yourself.
-
-Keep the client open while you play: the game only sends checks and takes items while the client is running, so a normal
-playthrough is never touched.
+- The first time, all three save slots show as damaged/corrupt. That's normal: start a New Game.
+- Your own saves come back when you close the client. If the game was still open then, open the client again with
+  the game closed (it doesn't need to connect).
+- If Steam asks which save to keep, keep the one on this computer.
+- Every moved file is backed up in `dr2_ap_saves\backups` in the game folder.
 
 ## What changes in the game
 
-- Chuck's five stats come from items. Levelling up still teaches moves and combo cards.
-- Cases, rescues and psychopaths do not run out of time; survivors can still die. New rescues arrive as you finish the
-  ones you have.
-- With case gate items, six Progressive Case Gates are in the multiworld. Each one opens the next case, and the
-  clock stops just before a case that is not open yet.
-- Katey still needs her Zombrex between 7:00 and 8:00 AM every day.
-- The pawnshops sell gift baskets in place of their usual stock, five in each shop, from $24,000 to $447,000. Buying
-  a basket is a check, and its label says whose item is inside. The vehicle keys are items now and are no longer
-  sold.
+- **Case gates:** six Progressive Case Gates are hidden in the multiworld. Each one opens the next case, and the
+  clock stops just before a case that isn't open yet.
+- **No timers run out:** cases, survivors and psychopaths wait until you finish them. Survivors can still die.
+- **Stats come from items:** health, inventory slots, attack, speed and throw. Levelling up still teaches moves and
+  combo cards.
+- **Pawnshops** sell gift baskets ($24,000 to $447,000) instead of their usual stock. Each label says whose item is
+  inside. The vehicle keys are items now.
+- **Katey** still needs Zombrex every morning between 7:00 and 8:00 AM.
 
 ## Client commands
 
-- `/tracker`: open the tracker page in your browser.
-- `/gamedir <path>`: set the game folder if it is not the default Steam one.
-- `/saveswap [on|off]`: show where your saves are, or turn the save swap on or off.
-- `/deathlink [on|off]`: turn DeathLink on or off for this client until it is closed, whatever your YAML says.
-- `/sendcheck <name>`: send a check the game missed. Part of the name is enough.
-- `/resync`: send every check the game has found again.
-- `/regive <n>`: hand out the last n received items again, after loading an older save.
+| Command | What it does |
+|---|---|
+| `/tracker` | Open the tracker page in your browser |
+| `/gamedir <path>` | Set the game folder, if it isn't the usual Steam one |
+| `/saveswap [on\|off]` | Show where your saves are, or turn the save swap on or off |
+| `/deathlink [on\|off]` | Turn DeathLink on or off until the client closes |
+| `/sendcheck <name>` | Send a check the game missed (part of the name is enough) |
+| `/resync` | Send every check the game has found again |
+| `/regive <n>` | Hand out the last n items again, after loading an older save |
+| `/unpatch` | Put the game's own files back, to play without the mod (game closed) |
+
+## If something goes wrong
+
+- **The client can't find the game:** type `/gamedir` followed by your Dead Rising 2 folder.
+- **The game won't start after installing:** install the Microsoft Visual C++ Redistributable (x86), which
+  ClownDR2Fix needs.
+- **The client says the game's data file could not be read:** in Steam, verify the game's files, then open the client
+  again.
 
 ## Known issues
 
-- **Inventory Slot upgrades:** the new slot is yours at once, but it only shows on screen after you open the pause
-  menu and close it again.
-- **The watch** sometimes shows black boxes instead of digits for a moment. This is normal and clears by itself (or
-  on the next area load); the clock keeps running underneath.
-- **"Corrupt" or damaged save slots** on the load screen the first time you play a new multiworld: it has no save
-  file yet, so the game shows all three slots as corrupt. This is expected. Start a New Game; your own saves are
-  safe and come back when you close the client.
+- A new inventory slot only shows after you open and close the pause menu.
+- The watch sometimes shows black boxes for a moment. This is normal; the clock keeps running.
+- The Case 7 gate and the goal haven't been seen in a full run yet.
 
 ## Credits
 
-Controller support and fixes come from ClownDR2Fix by Tervel1337 and Clownacy (MIT), loaded through Ultimate ASI Loader.
+Controller support and fixes come from ClownDR2Fix by Tervel1337 and Clownacy (MIT), loaded through Ultimate ASI
+Loader by ThirteenAG (MIT).

@@ -197,7 +197,7 @@ class TestFillerIsCashAndPP(DR2TestBase):
 class TestBetaDefaults(DR2TestBase):
     def test_defaults(self) -> None:
         o = self.world.options
-        self.assertTrue(o.case_gate_items); self.assertTrue(o.second_clock)
+        self.assertTrue(o.case_gate_items); self.assertTrue(self.world.fill_slot_data()["second_clock"])
         self.assertEqual(o.kill_milestones.value, 8); self.assertEqual(o.zombrex_poster_checks.value, 15)
         names = {loc.name for loc in self.multiworld.get_locations(self.player)}
         self.assertIn("Kill 2,000 Zombies", names); self.assertNotIn("Kill 3,000 Zombies", names)
@@ -278,7 +278,7 @@ class TestReleaseFiles(unittest.TestCase):
     def test_sample_yaml_uses_only_real_options_at_their_defaults(self) -> None:
         import yaml
         from ..Options import DR2Options
-        path = os.path.join(self.root, "release", "DeadRising2.yaml")
+        path = os.path.join(self.root, "release", "Dead Rising 2.yaml")
         if not os.path.isfile(path):
             self.skipTest("no release folder next to the apworld")
         with open(path, encoding="utf-8") as f:

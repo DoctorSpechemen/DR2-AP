@@ -251,7 +251,7 @@ class DR2World(World):
             "goal": o.goal.value,
             "timer_mode": o.timer_mode.current_key,
             "case_gate_items": bool(o.case_gate_items),
-            "second_clock": bool(o.second_clock),
+            "second_clock": True,   # always: something to do while the clock waits at a gate
             "cases_never_expire": True,   # always (the old option is ignored)
             "survivors_never_expire": bool(o.survivors_never_expire),
             "include_psychopaths": bool(o.include_psychopaths),
