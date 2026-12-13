@@ -1,4 +1,4 @@
-// DR2AP core - Dead Rising 2 Archipelago plugin logic (test build 1.12)
+// DR2AP core - Dead Rising 2 Archipelago plugin logic (Beta 1.0, build 1.50)
 //
 // Built as DR2AP_core.dll. The small loader (DR2AP.asi, see Loader.cpp) loads a copy of this file,
 // and loads a fresh copy again when the "reload" command arrives. That means a new build of this
@@ -94,6 +94,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 static std::wstring g_game_dir;
 static CRITICAL_SECTION g_log_lock;
@@ -796,22 +797,38 @@ static void GivePP(int amount, uint32_t label) {
 // How: the game's Direct3D device has a table of functions. We swap the "Present" entry (called once
 // per frame, when the finished picture is shown) for ours, draw the box, then call the real one.
 
-static const int kToastWidth = 640;
-static const int kToastHeight = 110;
-static const DWORD kToastShowMs = 6000;
-static const DWORD kToastFadeMs = 300;
-static const size_t kMaxToasts = 8;
+static const int kToastWidth = 720;
+static const int kToastHeight = 124;
+static const int kToastSlant = 30;      // how far the top edge leans to the right of the bottom edge
+static const DWORD kToastShowMs = 6000;     // how long a box stays, slides included
+static const DWORD kToastFadeMs = 340;     // how long the slide in, and the slide out, take
+static const DWORD kToastBusyMs = 3500;     // how long it stays when the line is long (see kToastBusyLine)
+static const size_t kToastBusyLine = 3;     // "long" = more than this many boxes, the one on screen included
+static const size_t kMaxToasts = 32;
 static const int kPresentSlot = 17;
+
+#include "ApLogo.h"   // kApLogoSize, kApLogoPixels: the Archipelago logo for the right end of the box
+static const int kToastLogoLeft = kToastWidth - kToastSlant - kApLogoSize + 14;
+static const int kToastLogoTop = 4;
+
+// What a box is about, which sets its colour.
+enum { kToastNormal = 0, kToastDanger, kToastProgression, kToastCaseGate };
+
+// How far down the screen the box's centre sits, in percent. 75 keeps it clear of the game's case-file notice,
+// which uses the upper right. "boxpos <percent>" changes it while the game runs, for trying positions.
+static volatile LONG g_toast_centre_percent = 75;
 
 struct Toast {
     wchar_t title[96];
     wchar_t text[256];
+    int style;      // kToastNormal yellow, kToastDanger red (traps, DeathLink), kToastProgression light purple, kToastCaseGate orange
 };
 
 static CRITICAL_SECTION g_toast_lock;
 static Toast g_toasts[kMaxToasts];
 static size_t g_toast_count;
 static DWORD g_toast_started;        // 0 = the front toast has not been drawn yet
+static DWORD g_toast_show_ms;        // how long the front toast is to stay, slides included
 static volatile LONG g_chime_wanted; // Set when a box appears; the plugin's own thread plays the sound.
 static IDirect3DTexture9* g_toast_texture;
 
@@ -820,17 +837,58 @@ static void** g_device_vtable;
 static PresentFunction g_original_present;
 static volatile LONG g_presents_in_progress;
 
-static void QueueToast(const wchar_t* title, const wchar_t* text) {
+static void QueueToast(const wchar_t* title, const wchar_t* text, int style = kToastNormal) {
     EnterCriticalSection(&g_toast_lock);
     if (g_toast_count < kMaxToasts) {
-        Toast& toast = g_toasts[g_toast_count++];
+        Toast toast = {};
         wcsncpy_s(toast.title, title, _TRUNCATE);
         wcsncpy_s(toast.text, text, _TRUNCATE);
+        CharUpperW(toast.title);   // headings are in capitals, as the game's own are
+        toast.style = style;
+        if (style == kToastNormal && (wcsstr(toast.title, L"TRAP") != nullptr || wcsstr(toast.title, L"DEATH") != nullptr))
+            toast.style = kToastDanger;
+        // Warnings (traps, DeathLink) and case gates go ahead of ordinary boxes that are still waiting, but never
+        // in front of the one on screen or of an earlier warning.
+        size_t place = g_toast_count;
+        if (toast.style == kToastDanger || toast.style == kToastCaseGate) {
+            place = g_toast_count != 0 ? 1 : 0;
+            while (place < g_toast_count && (g_toasts[place].style == kToastDanger || g_toasts[place].style == kToastCaseGate))
+                ++place;
+        }
+        for (size_t i = g_toast_count; i > place; --i)
+            g_toasts[i] = g_toasts[i - 1];
+        g_toasts[place] = toast;
+        ++g_toast_count;
     }
     LeaveCriticalSection(&g_toast_lock);
 }
 
+// Text with a hard black edge, the way the game's own HUD text is drawn: black copies all round, then the colour.
+static void DrawEdgedText(HDC dc, const wchar_t* text, RECT area, UINT format, COLORREF colour, int edge) {
+    SetTextColor(dc, RGB(0, 0, 0));
+    for (int dy = -edge; dy <= edge; ++dy) {
+        for (int dx = -edge; dx <= edge; ++dx) {
+            if (dx == 0 && dy == 0)
+                continue;
+            RECT shifted = { area.left + dx, area.top + dy, area.right + dx, area.bottom + dy };
+            DrawTextW(dc, text, -1, &shifted, format);
+        }
+    }
+    // A heavier drop to the lower right, so the text sits off the panel.
+    RECT dropped = { area.left + edge + 1, area.top + edge + 1, area.right + edge + 1, area.bottom + edge + 1 };
+    DrawTextW(dc, text, -1, &dropped, format);
+
+    SetTextColor(dc, colour);
+    DrawTextW(dc, text, -1, &area, format);
+}
+
 // Draws the box's picture with ordinary Windows text drawing, then copies it into a texture.
+//
+// The look follows Dead Rising 2's own HUD: a black panel leaning forward like its italic text, a bright
+// yellow bar (red for traps and DeathLink, light purple for progression items), a heavy slanted capital
+// heading, white text with black edges, and the Archipelago logo fading out at the right end.
+// The game's own font cannot be used from here, so the nearest fonts every Windows has stand in:
+// Impact for the heading and Arial Bold Italic for the text.
 static IDirect3DTexture9* BuildToastTexture(IDirect3DDevice9* device, const Toast& toast) {
     IDirect3DTexture9* texture = nullptr;
     if (FAILED(device->CreateTexture(kToastWidth, kToastHeight, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &texture, nullptr)) || texture == nullptr)
@@ -859,31 +917,107 @@ static IDirect3DTexture9* BuildToastTexture(IDirect3DDevice9* device, const Toas
     const HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
     uint32_t* const pixels = static_cast<uint32_t*>(bits);
 
-    // Dark box with a coloured strip down the left edge.
-    for (int y = 0; y < kToastHeight; ++y)
-        for (int x = 0; x < kToastWidth; ++x)
-            pixels[y * kToastWidth + x] = x < 8 ? 0x00C97EF0 : 0x00161A22;
+    // The HUD's yellow; red for traps and DeathLink; the light purple Archipelago uses for progression items;
+    // orange for Case Gate items.
+    uint32_t accent = 0x00FFC400;
+    COLORREF accent_text = RGB(0xFF, 0xC4, 0x00);
+    if (toast.style == kToastDanger) {
+        accent = 0x00E8261C;
+        accent_text = RGB(0xFF, 0x4A, 0x3C);
+    }
+    else if (toast.style == kToastProgression) {
+        accent = 0x00AF99EF;
+        accent_text = RGB(0xC3, 0xB1, 0xFF);
+    }
+    else if (toast.style == kToastCaseGate) {   // "legendary" orange: the items that open the story
+        accent = 0x00FF8000;
+        accent_text = RGB(0xFF, 0x8C, 0x1A);
+    }
+
+    // The panel: every row starts a little further left than the one above it. `alpha` is kept beside the
+    // picture because Windows text drawing does not write the transparency byte.
+    std::vector<unsigned char> alpha(static_cast<size_t>(kToastWidth) * kToastHeight, 0);
+    const int body = kToastWidth - kToastSlant;
+    const int bar = 16, gap = 5, stripe = 4, rule = 4;
+    for (int y = 0; y < kToastHeight; ++y) {
+        const int left = kToastSlant - (kToastSlant * y) / (kToastHeight - 1);
+        const int shade = 0x16 - (0x16 * y) / kToastHeight;   // nearly black, a touch lighter at the top
+        for (int x = 0; x < kToastWidth; ++x) {
+            const int in = x - left;
+            uint32_t colour = 0;
+            unsigned char a = 0;
+            if (in >= 0 && in < body) {
+                a = 0xD8;
+                colour = static_cast<uint32_t>(shade) * 0x010101u;
+                if (in < bar || (in >= bar + gap && in < bar + gap + stripe) || y >= kToastHeight - rule) {
+                    colour = accent;
+                    a = 0xFF;
+                }
+            }
+            pixels[y * kToastWidth + x] = colour;
+            alpha[static_cast<size_t>(y) * kToastWidth + x] = a;
+        }
+    }
+
+    // The Archipelago logo at the right end, under the text: full strength at the top of the panel, fading
+    // evenly to nothing at the bottom rule.
+    const int fade_rows = kToastHeight - rule - 1;
+    for (int ly = 0; ly < kApLogoSize; ++ly) {
+        const int y = kToastLogoTop + ly;
+        if (y < 0 || y >= fade_rows)
+            continue;
+        const uint32_t fade = static_cast<uint32_t>(255 * (fade_rows - y) / fade_rows);
+        for (int lx = 0; lx < kApLogoSize; ++lx) {
+            const int x = kToastLogoLeft + lx;
+            if (x < 0 || x >= kToastWidth)
+                continue;
+            const size_t at = static_cast<size_t>(y) * kToastWidth + x;
+            if (alpha[at] == 0)
+                continue;   // outside the panel
+            const uint32_t logo = kApLogoPixels[ly * kApLogoSize + lx];
+            const uint32_t strength = (logo >> 24) * fade / 255;
+            if (strength == 0)
+                continue;
+            const uint32_t under = pixels[at];
+            uint32_t mixed = 0;
+            for (int shift = 0; shift <= 16; shift += 8) {
+                const uint32_t top_part = (logo >> shift) & 0xFF;
+                const uint32_t under_part = (under >> shift) & 0xFF;
+                mixed |= ((top_part * strength + under_part * (255 - strength)) / 255) << shift;
+            }
+            pixels[at] = mixed;
+            alpha[at] = static_cast<unsigned char>(alpha[at] + (255 - alpha[at]) * strength / 255);
+        }
+    }
+
+    const std::vector<uint32_t> before(pixels, pixels + static_cast<size_t>(kToastWidth) * kToastHeight);
 
     SetBkMode(dc, TRANSPARENT);
 
-    const HFONT title_font = CreateFontW(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    const HFONT text_font = CreateFontW(-22, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    const HFONT title_font = CreateFontW(-38, 0, 0, 0, FW_NORMAL, TRUE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Impact");
+    const HFONT text_font = CreateFontW(-25, 0, 0, 0, FW_BOLD, TRUE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Arial");
 
+    const int text_left = kToastSlant + bar + gap + stripe + 18;
     const HGDIOBJ old_font = SelectObject(dc, title_font);
-    SetTextColor(dc, RGB(0xC9, 0x7E, 0xF0)); // The same purple as the strip.
-    RECT title_area = { 24, 10, kToastWidth - 16, 44 };
-    DrawTextW(dc, toast.title, -1, &title_area, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    const RECT title_area = { text_left, 6, kToastLogoLeft + 10, 52 };
+    DrawEdgedText(dc, toast.title, title_area, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX, accent_text, 2);
 
     SelectObject(dc, text_font);
-    SetTextColor(dc, RGB(0xFF, 0xFF, 0xFF));
-    RECT text_area = { 24, 48, kToastWidth - 16, kToastHeight - 8 };
-    DrawTextW(dc, toast.text, -1, &text_area, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+    const RECT text_area = { text_left - 8, 54, kToastLogoLeft + 24, kToastHeight - 10 };
+    DrawEdgedText(dc, toast.text, text_area, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX, RGB(0xFF, 0xFF, 0xFF), 2);
 
     GdiFlush();
 
-    // Windows text drawing leaves the transparency byte empty; make the whole box nearly opaque.
-    for (int i = 0; i < kToastWidth * kToastHeight; ++i)
-        pixels[i] = (pixels[i] & 0x00FFFFFF) | 0xE8000000;
+    // Transparency: the panel's own, and solid wherever text was drawn on it.
+    for (int i = 0; i < kToastWidth * kToastHeight; ++i) {
+        unsigned char a = alpha[i];
+        if (a != 0 && (pixels[i] & 0x00FFFFFF) != (before[i] & 0x00FFFFFF))
+            a = 0xFF;
+        if (a == 0)
+            pixels[i] = 0;   // nothing outside the panel, text included
+        else
+            pixels[i] = (pixels[i] & 0x00FFFFFF) | (static_cast<uint32_t>(a) << 24);
+    }
 
     D3DLOCKED_RECT locked;
     if (SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0))) {
@@ -907,7 +1041,7 @@ struct ToastVertex {
     float u, v;
 };
 
-static void DrawToast(IDirect3DDevice9* device, IDirect3DTexture9* texture, float opacity) {
+static void DrawToast(IDirect3DDevice9* device, IDirect3DTexture9* texture, float opacity, float slide) {
     IDirect3DSurface9* back_buffer = nullptr;
     if (FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer)) || back_buffer == nullptr)
         return;
@@ -931,8 +1065,12 @@ static void DrawToast(IDirect3DDevice9* device, IDirect3DTexture9* texture, floa
         const float scale = description.Height / 1080.0f;
         const float width = kToastWidth * scale;
         const float height = kToastHeight * scale;
-        const float left = (description.Width - width) * 0.5f - 0.5f;
-        const float top = description.Height * 0.10f - 0.5f;
+        // It rests against the right side of the screen, a little above the middle. `slide` is how much of
+        // the way off the right edge it is: 1 = just out of sight, 0 = at rest.
+        const float margin = description.Width * 0.015f;
+        const float rest = description.Width - margin - width;
+        const float left = rest + slide * (width + margin) - 0.5f;
+        const float top = description.Height * (g_toast_centre_percent / 100.0f) - height * 0.5f - 0.5f;
 
         const DWORD colour = (static_cast<DWORD>(opacity * 255.0f) << 24) | 0x00FFFFFF;
         const ToastVertex vertices[4] = {
@@ -1009,11 +1147,18 @@ static HRESULT __stdcall PresentHook(IDirect3DDevice9* device, const RECT* sourc
             }
             g_toast_texture = BuildToastTexture(device, g_toasts[0]);
             g_toast_started = now != 0 ? now : 1;
+            g_toast_show_ms = kToastShowMs;
             InterlockedExchange(&g_chime_wanted, 1);
         }
 
         const DWORD elapsed = now - g_toast_started;
-        if (elapsed >= kToastShowMs || g_toast_texture == nullptr) {
+        // With a long line waiting, a box stays a shorter time; one already past that begins to leave at once.
+        if (g_toast_count > kToastBusyLine) {
+            const DWORD wanted = elapsed + kToastFadeMs > kToastBusyMs ? elapsed + kToastFadeMs : kToastBusyMs;
+            if (wanted < g_toast_show_ms)
+                g_toast_show_ms = wanted;
+        }
+        if (elapsed >= g_toast_show_ms || g_toast_texture == nullptr) {
             // Finished: move the queue along.
             for (size_t i = 1; i < g_toast_count; ++i)
                 g_toasts[i - 1] = g_toasts[i];
@@ -1022,12 +1167,20 @@ static HRESULT __stdcall PresentHook(IDirect3DDevice9* device, const RECT* sourc
         }
         else {
             float opacity = 1.0f;
-            if (elapsed < kToastFadeMs)
-                opacity = static_cast<float>(elapsed) / kToastFadeMs;
-            else if (elapsed > kToastShowMs - kToastFadeMs)
-                opacity = static_cast<float>(kToastShowMs - elapsed) / kToastFadeMs;
+            float slide = 0.0f;
+            // In from the right edge, quick at first and easing to a stop; back out the same way, gathering speed.
+            if (elapsed < kToastFadeMs) {
+                const float left_to_go = 1.0f - static_cast<float>(elapsed) / kToastFadeMs;
+                slide = left_to_go * left_to_go * left_to_go;
+                opacity = 1.0f - left_to_go * left_to_go;
+            }
+            else if (elapsed > g_toast_show_ms - kToastFadeMs) {
+                const float gone = 1.0f - static_cast<float>(g_toast_show_ms - elapsed) / kToastFadeMs;
+                slide = gone * gone * gone;
+                opacity = 1.0f - gone * gone;
+            }
 
-            DrawToast(device, g_toast_texture, opacity);
+            DrawToast(device, g_toast_texture, opacity, slide);
         }
     }
     LeaveCriticalSection(&g_toast_lock);
@@ -1404,13 +1557,22 @@ static void FlushProbeLog() {
     }
 }
 
+static void ApInstallExpiryHook();   // in Ap.inc
+static void ApRemoveExpiryHook();
+static void ApInstallNoticeHooks();
+static void ApRemoveNoticeHooks();
+
 static void InstallMessageHook() {
     g_message_hook = safetyhook::create_mid(reinterpret_cast<void*>(g_exe_start + kSendMessageFunction), &OnGameMessage);
     Log("message listener installed (research log off until \"events on\")");
+    ApInstallExpiryHook();
+    ApInstallNoticeHooks();
 }
 
 static void RemoveMessageHook() {
     InterlockedExchange(&g_message_listening, 0);
+    ApRemoveExpiryHook();
+    ApRemoveNoticeHooks();
     g_message_hook.reset();
     Sleep(100);
 }
@@ -1650,6 +1812,16 @@ static void HandleCommand(char* line) {
         return;
     }
 
+    if (strncmp(line, "boxpos ", 7) == 0) {
+        const int percent = atoi(line + 7);
+        if (percent >= 10 && percent <= 90) {
+            InterlockedExchange(&g_toast_centre_percent, percent);
+            Log("message box centre is now %d%% of the way down the screen", percent);
+        }
+        else
+            Log("boxpos takes a number from 10 to 90");
+        return;
+    }
     if (strncmp(line, "toast ", 6) == 0) {
         ToastFromCommand(line + 6);
         Log("done");
@@ -1996,7 +2168,7 @@ extern "C" __declspec(dllexport) void CoreRun() {
     g_snapshot = static_cast<unsigned char*>(VirtualAlloc(nullptr, kMaxSnapshot, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
 
     if (g_results != nullptr && g_result_values != nullptr && g_snapshot != nullptr) {
-        Log("DR2AP core 1.12 started");
+        Log("DR2AP core 1.50 started");
         Log("game image: 0x%08X to 0x%08X", static_cast<unsigned int>(g_exe_start), static_cast<unsigned int>(g_exe_end));
         Log("DR2Fix.asi loaded: %s", GetModuleHandleW(L"DR2Fix.asi") != nullptr ? "yes" : "no");
         InstallTickHook();
@@ -2048,7 +2220,7 @@ extern "C" __declspec(dllexport) void CoreRun() {
             Sleep(50);
         }
 
-        Log("reload requested; core 1.12 shutting down");
+        Log("reload requested; core 1.50 shutting down");
     }
 
     // Leave nothing behind that points into this file once it is unloaded.

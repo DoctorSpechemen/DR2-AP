@@ -5,6 +5,7 @@
 //   dr2_ap_seeds\<seed>\dr2_ap_outbox.txt  one found location per line, and "GOAL: ..." lines
 //   dr2_ap_seeds\<seed>\dr2_ap_state.txt   this multiworld's counters ("key value" per line)
 //   dr2_ap_deaths.txt                     one line per death, for DeathLink
+//   dr2_ap_live.txt                       Chuck's stats, rewritten every two seconds while the game is live (tracker page)
 //   dr2_ap_in.txt                         commands: deathlink <text>, found <text>, sendcheck <location>, regive <n>
 //
 // The plugin only acts while the items file is fresh (the client touches it every second), so a normal
@@ -20,7 +21,8 @@
 // Game messages arrive on the game's own threads. They are boiled down to small events here and
 // handled later by the plugin's thread.
 
-enum { kApEventSurvivor = 1, kApEventKeyItem, kApEventDeath, kApEventLevel };
+static const uint32_t kApBonusPosterSprayed = 2911, kApBonusGiftForKatey = 3145;   // label ids in the game's text table
+enum { kApEventSurvivor = 1, kApEventKeyItem, kApEventDeath, kApEventLevel, kApEventBonus };
 
 struct ApEvent {
     int type;
@@ -121,10 +123,16 @@ static void ApOnGameMessage(uint32_t kind, uint32_t caller, uint32_t message, co
                 ApPushEvent(kApEventDeath, 1, 0, nullptr);
         }
         break;
+    case 0x5F:
+        // A PP bonus notice: [0] = the id of the label it shows, [1] = the PP, repeated at [5]. Seen 2026-11-16:
+        // 2911 "POSTER SPRAYED BONUS!" (1,000) and 3145 "GIFT FOR KATEY BONUS!" (15,000).
+        if ((carried[0] == kApBonusPosterSprayed || carried[0] == kApBonusGiftForKatey) && carried[1] != 0 && carried[1] == carried[5])
+            ApPushEvent(kApEventBonus, static_cast<int>(carried[0]), 0, nullptr);
+        break;
     case 0x62:
-        // Level up: [0] = text id 3102 ("LEVEL UP"), [2] = the new level.
-        if (carried[0] == 3102 && carried[2] >= 2 && carried[2] <= 50)
-            ApPushEvent(kApEventLevel, static_cast<int>(carried[2]), 0, nullptr);
+        // Level up: [0] = text id 3102 ("LEVEL UP"). The number at [2] is NOT the new level (seen 2026-11-17:
+        // it read 8 when Chuck reached level 6, and "Reach Level 7" and 8 went out wrongly). The level is read
+        // from the stats block instead; see ApCheckLevel.
         break;
     default:
         break;
@@ -138,13 +146,16 @@ static void ApOnGameMessage(uint32_t kind, uint32_t caller, uint32_t message, co
 // the definition away. (An earlier build hooked the routine to learn these; that hook is gone.)
 
 static const uintptr_t kWearClothingFunction = 0x236DA0;   // 0x00636DA0, caller cleans up the stack
-static const uintptr_t kClothingVtableOffset = 0x48D870;   // 0x00C8D870
+static const uintptr_t kClothingVtableOffset = 0x88D870;   // 0x00C8D870 (was written as 0x48D870 until 1.48: wrong)
 static const char* const kNakedOutfitName = "NakedOutfitDispenser";
 static uint32_t g_ap_naked_def;
 
 static bool ApIsClothingDefinition(uint32_t address) {
     uint32_t vtable = 0;
-    return address >= 0x10000 && SafeRead32(address, &vtable) && vtable == g_exe_start + kClothingVtableOffset;
+    // Seen 2026-11-24: the "NakedOutfitDispenser" definition starts with 0x00C8D870. An older build matched
+    // 0x0088D870 and reported finds on 2026-11-18, so both are taken until that is understood.
+    return address >= 0x10000 && SafeRead32(address, &vtable)
+        && (vtable == g_exe_start + kClothingVtableOffset || vtable == g_exe_start + 0x48D870);
 }
 
 static uint32_t ApFindClothingDefinition(const char* name) {
@@ -302,17 +313,9 @@ static void ApIndexTree(uint32_t node, int depth) {
 }
 
 static void ApSendLine(const std::string& line);
-static void ApToast(const std::string& title, const std::string& text);
+static void ApToast(const std::string& title, const std::string& text, int style = kToastNormal);
 static bool g_ap_option_gifts = true;
 static bool g_ap_option_posters = true;
-
-// Katey's gifts are counted, in whatever order they are given: "Katey's Gift 1" ... "Katey's Gift 10".
-// The game keeps a tally of its own (every gift ends with the "FatherOfTheMonth" achievement step); once
-// the plugin can read it, it calls this with the number. Not called from anywhere yet.
-static void ApOnGiftCount(int given) {
-    for (int number = 1; g_ap_option_gifts && number <= given && number <= kApMaxKateyGifts; ++number)
-        ApSendLine("Katey's Gift " + std::to_string(number));
-}
 
 // Movie posters: each has a timer in the mod's mission that goes off once when the game reports the
 // poster examined. A timer keeps count at +0x50.
@@ -401,6 +404,7 @@ struct ApWatchedMission {
 };
 
 static std::vector<ApWatchedMission> g_ap_watched_missions;
+static std::map<std::string, uint32_t> g_ap_mission_by_name;   // rebuilt with the list above
 static bool g_ap_mission_watch = true;
 
 static bool ApReadMissionValues(uint32_t definition, uint32_t* values) {
@@ -433,11 +437,21 @@ static void ApCheckMissionState(const char* mission_name, uint32_t state, bool c
         ApSendLine("GOAL: Overtime");
 }
 
+// A mission's state by its name (0 not started, 1 running, 2 finished, 3 failed or expired), or -1 if unknown.
+static int ApMissionState(const char* name) {
+    const auto found = g_ap_mission_by_name.find(name);
+    uint32_t values[4];
+    if (found == g_ap_mission_by_name.end() || !ApReadMissionValues(found->second, values))
+        return -1;
+    return static_cast<int>(values[1]);
+}
+
 static void ApWatchMissions() {
 
     // (Re)build the list when it is empty or the game has thrown its missions away.
     if (g_ap_watched_missions.empty() || !ApIsMissionDefinition(g_ap_watched_missions[0].definition)) {
         g_ap_watched_missions.clear();
+        g_ap_mission_by_name.clear();
         const uint32_t vtable = static_cast<uint32_t>(g_exe_start + kMissionDefinitionVtable);
         ScanAll(vtable, vtable);
         for (size_t i = 0; i < g_result_count && i < 600; ++i) {
@@ -448,6 +462,7 @@ static void ApWatchMissions() {
 
                 char name[40] = "?";
                 ReadTextAt(mission.definition + 0x1C, name, sizeof(name));
+                g_ap_mission_by_name[name] = mission.definition;
                 ApCheckMissionState(name, mission.values[1], false);
             }
         }
@@ -506,8 +521,8 @@ static std::wstring ApWide(const std::string& text) {
     return buffer;
 }
 
-static void ApToast(const std::string& title, const std::string& text) {
-    QueueToast(ApWide(title).c_str(), ApWide(text).c_str());
+static void ApToast(const std::string& title, const std::string& text, int style) {
+    QueueToast(ApWide(title).c_str(), ApWide(text).c_str(), style);
 }
 
 static bool ApReadWholeFile(const std::wstring& path, std::string& contents) {
@@ -666,16 +681,621 @@ static void ApOnSurvivor(int status, const char* internal_name) {
     Log("AP: %s is not a survivor with a check", base.c_str());
 }
 
+static int g_ap_option_sprays = 0;
+
+// The game clock gains [exe + 0x950D00] seconds once every real second: 12 as shipped. Writing it sets the
+// clock's speed (measured 2026-11-16: 0 stops it, 6 is half speed). It is only ever written when it holds
+// one of the values this plugin knows, so a different build of the game is left alone.
+static const uintptr_t kClockRateOffset = 0x950D00;   // 0x00D50D00
+static const uint32_t kClockRateNormal = 12, kClockRateSlowed = 6;
+static uint32_t g_ap_option_clock_rate = kClockRateNormal;
+
+static bool g_ap_clock_stopped_by_us;   // a speed of 0 is only ever changed back when this plugin set it
+
+static void ApSetClockRate(uint32_t rate) {
+    uint32_t now = 0;
+    if (!SafeRead32(g_exe_start + kClockRateOffset, &now) || now == rate)
+        return;
+    if (now != kClockRateNormal && now != kClockRateSlowed && !(now == 0 && g_ap_clock_stopped_by_us)) {
+        // Someone else set it (a test, another tool). Say so once per value, not twice a second.
+        static uint32_t last_unknown = kClockRateNormal;
+        if (now != last_unknown) {
+            last_unknown = now;
+            Log("AP: the clock's speed reads %u, which is not a value this plugin knows; left alone", now);
+        }
+        return;
+    }
+    SafeWrite32(g_exe_start + kClockRateOffset, rate);
+    g_ap_clock_stopped_by_us = rate == 0;
+    Log("AP: clock speed set to %u (normal is %u)", rate, kClockRateNormal);
+}
+
+// Case gates. With the "case_gates" option on, a case does not begin until its gate item has arrived: when the
+// clock comes within kApGateMargin of the case's start (kApCaseStarts in Tables.h) and "gate_<case>" is not yet
+// in the state file, the clock is stopped, and started again when the item comes.
+// The clock itself (it starts with 0x00C3D688) keeps days at +0x14, hours +0x18, minutes +0x1C, seconds +0x20.
+static const uintptr_t kClockVtableOffset = 0x83D688;   // 0x00C3D688
+static const long long kApGateMargin = 120;             // clock seconds: ten real seconds at normal speed
+static bool g_ap_option_case_gates = false;
+static uint32_t g_ap_clock;
+static DWORD g_ap_last_clock_search;
+static int g_ap_held_case;                              // the case the clock is being held for, or 0
+static const uint32_t kApCase7Start = 291601;           // Case 7-1's own start in the game's data
+static const uint32_t kApCase7Parked = 590000;          // where it waits without its gate item: past the end of the game
+
+static bool ApReadClock(uint32_t clock, long long* seconds) {
+    uint32_t vtable = 0, days = 0, hours = 0, minutes = 0, secs = 0;
+    if (clock < 0x10000 || !SafeRead32(clock, &vtable) || vtable != g_exe_start + kClockVtableOffset ||
+        !SafeRead32(clock + 0x14, &days) || !SafeRead32(clock + 0x18, &hours) ||
+        !SafeRead32(clock + 0x1C, &minutes) || !SafeRead32(clock + 0x20, &secs))
+        return false;
+    if (days > 30 || hours > 23 || minutes > 59 || secs > 59)
+        return false;
+    *seconds = ((days * 24LL + hours) * 60 + minutes) * 60 + secs;
+    return true;
+}
+
+// The time on the game's clock in seconds, or -1 when the clock cannot be found (looked for every five seconds).
+static long long ApClockSeconds(DWORD now) {
+    long long seconds = 0;
+    if (ApReadClock(g_ap_clock, &seconds))
+        return seconds;
+    g_ap_clock = 0;
+    if (g_ap_last_clock_search != 0 && now - g_ap_last_clock_search < 5000)
+        return -1;
+    g_ap_last_clock_search = now;
+    const uint32_t vtable = static_cast<uint32_t>(g_exe_start + kClockVtableOffset);
+    ScanAll(vtable, vtable);
+    for (size_t i = 0; i < g_result_count && i < 64; ++i) {
+        if (ApReadClock(static_cast<uint32_t>(g_results[i]), &seconds)) {
+            g_ap_clock = static_cast<uint32_t>(g_results[i]);
+            Log("AP: the game's clock found at 0x%08X", g_ap_clock);
+            return seconds;
+        }
+    }
+    return -1;
+}
+
+// Full timers (2026-11-17, the wanted version). A mission's bar in the Messages list is drawn from its definition:
+// + 0x44 = StartTime and + 0x48 = Duration, both in clock seconds (shown in game on Case 1-4: moving StartTime
+// from 25200 to 54300 refilled its nearly empty bar). So once a second every running mission has its StartTime
+// set to the clock's "now", which keeps its bar full for as long as it runs while the clock itself goes on.
+// Survivors can still die. Left alone: missions not running, missions with no length, and the Zombrex ones
+// (Katey's dose is a time of day, not a countdown).
+// "cases_never_expire" covers the cases, The Facts and Overtime; "survivors_never_expire" covers the rest
+// (survivor and psychopath missions). Both off unless the client asks.
+static bool g_ap_option_cases_full = false;
+static bool g_ap_option_survivors_full = false;
+static const uintptr_t kMissionInstanceEnd = 0x2C;
+static const uintptr_t kMissionType = 0x88;
+static const uintptr_t kMissionDisplayName = 0x40, kMissionStartTime = 0x44, kMissionDuration = 0x48;
+
+static bool ApIsCaseMission(const char* name) {
+    return strncmp(name, "Case", 4) == 0 || strcmp(name, kApTheFactsMission) == 0 || strcmp(name, kApOvertimeMission) == 0;
+}
+
+// Whether full timers apply to this mission definition, and its length. Only missions the player is shown: their
+// DisplayName (+ 0x40) is a mission text, 80000 and up. The game also runs its own housekeeping as missions
+// (Day1, LootersSpawn, CountDown...); those have no such name and must keep their real times (seen in game on
+// 1.26, which wrongly held them too).
+static bool ApTimerCovered(uint32_t definition, uint32_t* start, uint32_t* duration, char* name, size_t name_size) {
+    uint32_t display = 0;
+    if (!ApIsMissionDefinition(definition) || !SafeRead32(definition + kMissionStartTime, start)
+        || !SafeRead32(definition + kMissionDuration, duration) || !SafeRead32(definition + kMissionDisplayName, &display))
+        return false;
+    if (*duration == 0 || *duration > 600000 || *start > 600000 || display < 80000 || display >= 90000)
+        return false;
+    snprintf(name, name_size, "?");
+    ReadTextAt(definition + 0x1C, name, name_size);
+    if (strstr(name, "Zombrex") != nullptr)
+        return false;
+    return ApIsCaseMission(name) ? g_ap_option_cases_full : g_ap_option_survivors_full;
+}
+
+static void ApKeepTimersFull(DWORD now) {
+    if (!g_ap_option_cases_full && !g_ap_option_survivors_full)
+        return;
+    const long long seconds = ApClockSeconds(now);
+    if (seconds <= 0 || seconds > 600000)
+        return;
+    for (const ApWatchedMission& mission : g_ap_watched_missions) {
+        uint32_t values[4], start = 0, duration = 0;
+        char name[40];
+        if (!ApReadMissionValues(mission.definition, values) || values[1] > 1)
+            continue;
+        if (!ApTimerCovered(mission.definition, &start, &duration, name, sizeof(name)) || static_cast<long long>(start) >= seconds)
+            continue;
+        if (values[1] == 0) {
+            // Only cases (1, 2, 14), case preludes (12), survivors (3) and psychopaths (4): never a fail handler
+            // (8), which would otherwise be held open too (seen 2026-11-24 with Case2-2FailChase and its kin).
+            uint32_t type = 0;
+            if (!SafeRead32(mission.definition + kMissionType, &type)
+                || !(type == 1 || type == 2 || type == 3 || type == 4 || type == 12 || type == 14))
+                continue;
+            // Not started yet, but its time has begun: it is waiting for the mission before it (or for a free
+            // place in the list). The game fails such a mission the moment its turn comes if its time is already
+            // over (seen 2026-11-18: Case 1-2 was finished at 18:35, and Case 1-3, whose time ran 07:00 to 17:00,
+            // went straight to failed). So its time is kept open, with at least one game hour always left.
+            // (A mission shorter than two hours keeps half its length: the start must stay behind the clock, or
+            // the mission would never begin.)
+            const long long kept_open = duration / 2 < 3600 ? duration / 2 : 3600;
+            const long long kept_start = seconds + kept_open - static_cast<long long>(duration);
+            if (kept_start > static_cast<long long>(start)) {
+                static std::set<uint32_t> told_waiting;
+                if (told_waiting.insert(mission.definition).second)
+                    Log("AP: keeping the time of %s open until it starts (start was %u, length %u)", name, start, duration);
+                SafeWrite32(mission.definition + kMissionStartTime, static_cast<uint32_t>(kept_start));
+            }
+            continue;
+        }
+        static std::set<uint32_t> told;
+        if (told.insert(mission.definition).second)
+            Log("AP: keeping the timer of %s full (start was %u, length %u)", name, start, duration);
+        SafeWrite32(mission.definition + kMissionStartTime, static_cast<uint32_t>(seconds));
+        // The bar is drawn from the definition, but the game fails a mission from the running copy's own end
+        // time: instance + 0x1C = its definition, + 0x28 = start, + 0x2C = end (seen in game on Case 1-4: with only
+        // the definition moved it failed at its real 17:00; with + 0x2C moved it lived on). Keep the end a full
+        // length ahead of the clock. Only ever moved later.
+        uint32_t instance = 0, owner = 0, end = 0;
+        const uint32_t wanted_end = static_cast<uint32_t>(seconds) + duration;
+        if (SafeRead32(mission.definition + 0x104, &instance) && instance != 0 && SafeRead32(instance + 0x1C, &owner)
+            && owner == mission.definition && SafeRead32(instance + kMissionInstanceEnd, &end) && end != 0 && end < wanted_end)
+            SafeWrite32(instance + kMissionInstanceEnd, wanted_end);
+    }
+}
+
+// Keeping the times ahead once a second is not enough: on a load the game puts every mission's times back to the
+// originals and at once fails whatever is past its real end, before this plugin gets a turn (seen in game on
+// 1.28: Welcome to the Family, kept alive past its 19:00, was failed by the next load). So the failing itself is
+// stopped. The game fails a mission through an event; its handler at 0x004E0CBC reads the mission's running copy
+// from [esi + 0x2C], skips everything if that is 0, and otherwise calls the fail routine 0x004CEDB0 (found with
+// a write watch on a mission's state and a probe on that routine while a mission ran out).
+// The hook sits on that first instruction. If the mission is one full timers cover, is running, and the clock
+// has reached its end (so this is a time-out and not a survivor dying or a boss fight lost), the end is moved a
+// full length ahead and the event's copy pointer is cleared, which makes the game's own code skip the failure.
+static const uintptr_t kFailEventHandler = 0xE0CBC;   // 0x004E0CBC: mov ecx,[esi+0x2C]; test ecx,ecx; jz (skip)
+static SafetyHookMid g_ap_expiry_hook;
+static bool g_ap_expiry_hook_installed = false;
+static long g_ap_expiries_stopped = 0;       // the hook and the report both run on the game's main thread
+static uint32_t g_ap_expiry_last_definition = 0;
+static long g_ap_expiries_passed = 0;
+static uint32_t g_ap_expiry_passed_definition = 0, g_ap_expiry_passed_end = 0;
+static long long g_ap_expiry_passed_clock = 0;
+
+static void ApOnFailEvent(SafetyHookContext& context) {
+    if (!g_ap_active || (!g_ap_option_cases_full && !g_ap_option_survivors_full))
+        return;
+    const uint32_t event = static_cast<uint32_t>(context.esi);
+    uint32_t instance = 0, state = 0, definition = 0, end = 0, start = 0, duration = 0;
+    long long seconds = 0;
+    char name[40];
+    if (event < 0x10000 || !SafeRead32(event + 0x2C, &instance) || instance < 0x10000)
+        return;
+    if (!SafeRead32(instance + 0x08, &state) || state != 1 || !SafeRead32(instance + 0x1C, &definition)
+        || !SafeRead32(instance + kMissionInstanceEnd, &end) || end == 0)
+        return;
+    if (!ApTimerCovered(definition, &start, &duration, name, sizeof(name)))
+        return;
+    // Straight after the game starts the clock has not been looked for yet (that happens once Chuck is in the
+    // world), and a load fails overdue missions before then; so look for it here, at most every two seconds.
+    if (!ApReadClock(g_ap_clock, &seconds)) {
+        static DWORD last_search = 0;
+        const DWORD now = GetTickCount();
+        seconds = -1;
+        if (last_search == 0 || now - last_search >= 2000) {
+            last_search = now;
+            g_ap_last_clock_search = 0;
+            seconds = ApClockSeconds(now);
+        }
+    }
+    if (seconds <= 0 || seconds > 600000 || seconds + 12 < static_cast<long long>(end)) {
+        // Clock unknown, or the mission still had time: a real failure, leave it to the game. Noted for the log.
+        g_ap_expiry_passed_definition = definition;
+        g_ap_expiry_passed_clock = seconds;
+        g_ap_expiry_passed_end = end;
+        ++g_ap_expiries_passed;
+        return;
+    }
+    SafeWrite32(instance + kMissionInstanceEnd, static_cast<uint32_t>(seconds) + duration);
+    SafeWrite32(definition + kMissionStartTime, static_cast<uint32_t>(seconds));
+    SafeWrite32(event + 0x2C, 0);
+    g_ap_expiry_last_definition = definition;
+    ++g_ap_expiries_stopped;
+}
+
+static void ApInstallExpiryHook() {
+    // Only on the game version this was worked out on: the five bytes the hook replaces must be the known ones.
+    const uintptr_t address = g_exe_start + kFailEventHandler;
+    uint32_t first = 0, second = 0;
+    if (!SafeRead32(address, &first) || !SafeRead32(address + 4, &second) || first != 0x852C4E8B || (second & 0xFF) != 0xC9) {
+        Log("AP: mission time-out code not as expected at 0x%08X (%08X %08X); full timers will not survive a load",
+            static_cast<unsigned int>(address), first, second);
+        return;
+    }
+    g_ap_expiry_hook = safetyhook::create_mid(reinterpret_cast<void*>(address), &ApOnFailEvent);
+    g_ap_expiry_hook_installed = true;
+    Log("AP: mission time-out watcher installed");
+}
+
+static void ApRemoveExpiryHook() {
+    if (g_ap_expiry_hook_installed)
+        g_ap_expiry_hook.reset();
+    g_ap_expiry_hook_installed = false;
+}
+
+// Says in the log what the hook above stopped (the hook itself stays quiet: it runs inside the game's own code).
+static void ApReportExpiries() {
+    static long passed_reported = 0;
+    if (g_ap_expiries_passed != passed_reported) {
+        char passed_name[40] = "?";
+        ReadTextAt(g_ap_expiry_passed_definition + 0x1C, passed_name, sizeof(passed_name));
+        Log("AP: let %ld failure(s) through; the latest was %s (clock %lld, its end %u)", g_ap_expiries_passed - passed_reported,
+            passed_name, g_ap_expiry_passed_clock, g_ap_expiry_passed_end);
+        passed_reported = g_ap_expiries_passed;
+    }
+    static long reported = 0;
+    const long stopped = g_ap_expiries_stopped;
+    if (stopped == reported)
+        return;
+    char name[40] = "?";
+    ReadTextAt(g_ap_expiry_last_definition + 0x1C, name, sizeof(name));
+    Log("AP: stopped %ld time-out(s); the latest was %s", static_cast<long>(stopped - reported), name);
+    reported = stopped;
+}
+
+// True while the clock has to stand still: for a case whose gate item has not arrived, or for a case that
+// would otherwise run out. The player is told once each time the reason changes.
+static bool ApGateHoldsClock(DWORD now) {
+    int holding = 0;
+    if (g_ap_option_case_gates) {
+        const long long seconds = ApClockSeconds(now);
+        if (seconds < 0)
+            return g_ap_held_case != 0;   // cannot read the clock right now: keep things as they are
+        for (const auto& gate : kApCaseStarts) {
+            if (seconds >= gate.start - kApGateMargin && ApStateGet("gate_" + std::to_string(gate.number)) == 0) {
+                holding = gate.number;
+                break;
+            }
+        }
+    }
+    // Case 7 has no time of its own: it follows Case 6-4 at once (its start in the game's data is one second after
+    // Case 6's). So its gate is held by other means, NOT YET SEEN IN GAME: while "Case 7 Missions" has not arrived,
+    // Case 7-1's start (definition + 0x44, running copy + 0x28) is kept far in the future, and once Case 6-4 is
+    // finished the clock stops, so the rest of the timeline waits too. When the item arrives the start is put back.
+    if (g_ap_option_case_gates) {
+        const auto case71 = g_ap_mission_by_name.find("Case7-1");
+        if (case71 != g_ap_mission_by_name.end()) {
+            const bool have = ApStateGet("gate_7") != 0;
+            uint32_t values[4] = {}, start = 0, duration = 0, instance = 0, owner = 0;
+            if (ApReadMissionValues(case71->second, values) && values[1] == 0
+                && SafeRead32(case71->second + kMissionStartTime, &start) && SafeRead32(case71->second + kMissionDuration, &duration)) {
+                const uint32_t wanted = have ? kApCase7Start : kApCase7Parked;
+                if ((have && start == kApCase7Parked) || (!have && start != kApCase7Parked)) {
+                    SafeWrite32(case71->second + kMissionStartTime, wanted);
+                    if (SafeRead32(case71->second + 0x104, &instance) && instance != 0 && SafeRead32(instance + 0x1C, &owner)
+                        && owner == case71->second) {
+                        SafeWrite32(instance + 0x28, wanted);
+                        SafeWrite32(instance + kMissionInstanceEnd, wanted + duration);
+                    }
+                    Log(have ? "AP: Case 7-1 may begin (its start is back at %u)" : "AP: Case 7-1 held back until its gate item arrives (start moved to %u)", wanted);
+                }
+            }
+            if (!have && holding == 0 && ApMissionState("Case6-4") == 2)
+                holding = 7;
+        }
+    }
+    if (holding != g_ap_held_case) {
+        if (holding != 0) {
+            Log("AP: clock held: Case %d needs its gate item", holding);
+            ApToast("Time stopped", "Case " + std::to_string(holding) + " begins when you receive Case " +
+                    std::to_string(holding) + " Missions", kToastCaseGate);
+        }
+        else
+            Log("AP: clock no longer held for a gate item (Case %d may begin)", g_ap_held_case);
+        g_ap_held_case = holding;
+    }
+    return holding != 0;
+}
+
+// The second clock (asked for 2026-11-17; built on what full timers found, NOT YET SEEN IN GAME).
+// While the real clock stands still at a case gate, the player would have nothing new to do. So the plugin
+// runs a clock of its own from the moment of the hold, at the speed the game's clock would have had, through
+// the band of time that belongs to the held case: from that case's start to the next case's start, and never
+// past it. Every survivor or psychopath mission whose own start time falls in the part of the band this clock
+// has covered is opened: its start (definition + 0x44 and the running copy's + 0x28) is put just behind the
+// real clock, and its end a full length ahead, so the game sees a mission that is due now.
+// Cases themselves are never opened this way; that is what the gate item is for. Nothing is opened twice: the
+// game does not restart a mission that has run, and a mission moved behind the real clock is out of the band.
+// The clock's reading is kept in the multiworld's state ("band_clock_<case>") so a load or restart carries on.
+static bool g_ap_option_second_clock = false;
+static int g_ap_band_case = 0;            // the case whose band the second clock is running through, or 0
+static long long g_ap_band_clock = 0;     // its reading, in the game's clock seconds
+static long long g_ap_band_saved = 0;
+static DWORD g_ap_band_last_tick = 0;
+static DWORD g_ap_band_carry_ms = 0;
+
+// Puts a mission that has not started yet where the game will start it now. False if it is not such a mission.
+static bool ApOpenMissionNow(uint32_t definition, long long real_seconds) {
+    uint32_t values[4], duration = 0, instance = 0, owner = 0;
+    if (!ApReadMissionValues(definition, values) || values[1] != 0 || !SafeRead32(definition + kMissionDuration, &duration)
+        || real_seconds < 2)
+        return false;
+    const uint32_t start = static_cast<uint32_t>(real_seconds - 1);
+    SafeWrite32(definition + kMissionStartTime, start);
+    if (SafeRead32(definition + 0x104, &instance) && instance != 0 && SafeRead32(instance + 0x1C, &owner) && owner == definition) {
+        SafeWrite32(instance + 0x28, start);
+        SafeWrite32(instance + kMissionInstanceEnd, start + duration);
+    }
+    return true;
+}
+
+static void ApRunSecondClock(DWORD now) {
+    if (!g_ap_option_second_clock || !g_ap_option_case_gates || g_ap_held_case == 0) {
+        g_ap_band_case = 0;
+        g_ap_band_last_tick = 0;
+        return;
+    }
+    const long long real = ApClockSeconds(now);
+    if (real <= 0)
+        return;
+    long long band_start = 0, band_end = 0;
+    const int count = static_cast<int>(sizeof(kApCaseStarts) / sizeof(kApCaseStarts[0]));
+    for (int i = 0; i < count; ++i) {
+        if (kApCaseStarts[i].number == g_ap_held_case) {
+            band_start = kApCaseStarts[i].start;
+            band_end = i + 1 < count ? kApCaseStarts[i + 1].start : band_start + 86400;
+        }
+    }
+    if (band_start == 0)
+        return;
+    const std::string key = "band_clock_" + std::to_string(g_ap_held_case);
+    if (g_ap_band_case != g_ap_held_case) {
+        g_ap_band_case = g_ap_held_case;
+        g_ap_band_clock = g_ap_band_saved = ApStateGet(key);
+        if (g_ap_band_clock < real)
+            g_ap_band_clock = real;
+        g_ap_band_last_tick = now;
+        g_ap_band_carry_ms = 0;
+        Log("AP: second clock running for Case %d's band (%lld to %lld), now at %lld", g_ap_held_case, band_start, band_end, g_ap_band_clock);
+    }
+    // Forward at the speed the game's clock would have (game seconds per real second), whole seconds at a time.
+    const DWORD elapsed = now - g_ap_band_last_tick + g_ap_band_carry_ms;
+    g_ap_band_last_tick = now;
+    g_ap_band_carry_ms = elapsed % 1000;
+    g_ap_band_clock += static_cast<long long>(elapsed / 1000) * (g_ap_option_clock_rate != 0 ? g_ap_option_clock_rate : kClockRateNormal);
+    if (g_ap_band_clock > band_end - 1)
+        g_ap_band_clock = band_end - 1;
+    if (g_ap_band_clock - g_ap_band_saved >= 120 || (g_ap_band_clock == band_end - 1 && g_ap_band_saved != g_ap_band_clock)) {
+        ApStateSet(key, g_ap_band_clock);
+        g_ap_band_saved = g_ap_band_clock;
+    }
+
+    for (const ApWatchedMission& mission : g_ap_watched_missions) {
+        uint32_t values[4], start = 0, duration = 0, display = 0;
+        if (!ApReadMissionValues(mission.definition, values) || values[1] != 0)
+            continue;
+        if (!SafeRead32(mission.definition + kMissionStartTime, &start) || !SafeRead32(mission.definition + kMissionDuration, &duration)
+            || !SafeRead32(mission.definition + kMissionDisplayName, &display))
+            continue;
+        // Not yet due by the real clock (a mission already behind it is the game's to start, and has been moved
+        // already if this clock opened it), and inside the part of the band this clock has covered.
+        if (static_cast<long long>(start) < real || static_cast<long long>(start) < band_start
+            || static_cast<long long>(start) > g_ap_band_clock
+            || duration == 0 || duration > 600000 || display < 80000 || display >= 90000)
+            continue;
+        char name[40] = "?";
+        ReadTextAt(mission.definition + 0x1C, name, sizeof(name));
+        if (ApIsCaseMission(name) || strstr(name, "Zombrex") != nullptr)
+            continue;
+        // Only real survivor (3) and psychopath (4) missions: MissionType is at definition + 0x88 (the fail routine
+        // reads it there). The band also holds fail handlers (8) and case preludes such as PreCase3-1 (12), which
+        // carry a mission's name text but must wait for their own trigger.
+        uint32_t type = 0;
+        if (!SafeRead32(mission.definition + kMissionType, &type) || (type != 3 && type != 4))
+            continue;
+        if (ApOpenMissionNow(mission.definition, real))
+            Log("AP: second clock at %lld opened %s (its own start was %u)", g_ap_band_clock, name, start);
+    }
+}
+
+// Katey's gifts and sprayed Zombrex posters are counted, in whatever order they are done: "Katey's Gift 1"
+// ... and "Zombrex Poster Sprayed 1" ... The game announces each with a PP bonus notice (see message 0x5F).
+// Known gap, the same as for Zombrex: doing one, loading an older save and doing it again counts twice.
+// Which Zombrex poster Chuck has just sprayed: the nearest one to where he stands, if it is close enough. No two
+// posters are within 25 units of each other, so anything inside 12 is that poster. -1 if none is.
+static int ApNearestSprayPoster(float x, float y, float z) {
+    int best = -1;
+    float best_distance = 12.0f * 12.0f;
+    const int count = static_cast<int>(sizeof(kApSprayPosters) / sizeof(kApSprayPosters[0]));
+    for (int i = 0; i < count; ++i) {
+        const float dx = kApSprayPosters[i].x - x, dy = kApSprayPosters[i].y - y, dz = kApSprayPosters[i].z - z;
+        const float distance = dx * dx + dy * dy + dz * dz;
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static uint32_t ApFindPlayer();
+
+static void ApOnBonus(int label) {
+    if (label == kApBonusGiftForKatey) {
+        const long long given = ApStateGet("gifts_given") + 1;
+        ApStateSet("gifts_given", given);
+        Log("AP: gift %lld given to Katey", given);
+        if (g_ap_option_gifts && given <= kApMaxKateyGifts)
+            ApSendLine("Katey's Gift " + std::to_string(given));
+    }
+    else if (label == kApBonusPosterSprayed) {
+        const long long sprayed = ApStateGet("posters_sprayed") + 1;
+        ApStateSet("posters_sprayed", sprayed);
+        // For the tracker only: note which poster it was, from where Chuck stands (kept as "spray_<index>").
+        const uint32_t player = ApFindPlayer();
+        uint32_t x = 0, y = 0, z = 0;
+        int which = -1;
+        if (player != 0 && SafeRead32(player + 0x1C, &x) && SafeRead32(player + 0x20, &y) && SafeRead32(player + 0x24, &z))
+            which = ApNearestSprayPoster(BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
+        if (which >= 0)
+            ApStateSet("spray_" + std::to_string(which), 1);
+        Log("AP: Zombrex poster %lld sprayed (poster %d on the map; Chuck at %g, %g, %g)", sprayed, which,
+            BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
+        if (sprayed <= g_ap_option_sprays && sprayed <= kApMaxSprayChecks)
+            ApSendLine("Zombrex Poster Sprayed " + std::to_string(sprayed));
+    }
+}
+
 static void ApOnLevel(int level) {
-    Log("AP: level %d reached", level);
+    static int told = 0;   // the level is read afresh after every area load: say it once, not every time
+    if (level != told) {
+        told = level;
+        Log("AP: level %d reached", level);
+    }
     for (int reached = 2; reached <= level && reached <= kApMaxLevel && reached - 1 <= g_ap_option_levels; ++reached)
         ApSendLine("Reach Level " + std::to_string(reached));
+}
+
+// Chuck's level is the plain number at stats+0x20 (it matched the status screen at levels 5 and 6).
+static int g_ap_level_seen;
+
+static void ApCheckLevel(uintptr_t stats) {
+    uint32_t level = 0;
+    if (!SafeRead32(stats + kStatsLevel, &level) || level < 1 || level > 50 || static_cast<int>(level) == g_ap_level_seen)
+        return;
+    g_ap_level_seen = static_cast<int>(level);
+    if (level >= 2)
+        ApOnLevel(static_cast<int>(level));
+}
+
+// Where each pawnshop keeps its Zombrex (the "ps_*_zombrex" placements in the level files): Silver Strip,
+// Platinum Strip, Palisades Mall, Royal Flush Plaza. A Zombrex that arrives while Chuck stands there was bought,
+// and bought Zombrex is not a "Zombrex Found" check. Seen 2026-11-18: bought at the Platinum Strip shop, and Chuck
+// was at (-205.09, -4.24, 38.52) three seconds later. The nearest free Zombrex to any shop is 24 units away.
+static bool ApIsPawnshopSpot(float x, float y, float z) {
+    static const float kShops[4][3] = { { 39.139f, 1.763f, -156.495f }, { -205.929f, -3.235f, 43.035f },
+                                        { 266.984f, 7.753f, -195.046f }, { -129.592f, 6.958f, -113.838f } };
+    for (const auto& shop : kShops) {
+        const float dx = shop[0] - x, dy = shop[1] - y, dz = shop[2] - z;
+        if (dx * dx + dy * dy + dz * dz < 12.0f * 12.0f)
+            return true;
+    }
+    return false;
+}
+
+// Pawnshop gift boxes. The shops' shelves hold gift boxes (tools/build_ap_shops.py), every one at a price of its
+// own, so the money that leaves Chuck's wallet while he stands in a pawnshop tells which box he bought. The
+// game's discounts are allowed for: 10% and 20% off, and 10% twice. Returns the box's index, or -1.
+static int g_ap_option_boxes = 0;
+static int g_ap_last_gate_opened = 0;   // the case the last progressive gate opened (for its message box)
+
+static int ApBoxForPrice(long long paid) {
+    const int count = static_cast<int>(sizeof(kApGiftBoxes) / sizeof(kApGiftBoxes[0]));
+    for (int i = 0; i < count; ++i) {
+        const long long price = kApGiftBoxes[i].price;
+        const long long asked[] = { price, price * 9 / 10, price * 8 / 10, price * 81 / 100 };
+        for (const long long amount : asked) {
+            if (paid >= amount - 1 && paid <= amount + 1)
+                return i;
+        }
+    }
+    return -1;
+}
+
+static bool ApNearPawnshop(float x, float y, float z, float reach) {
+    for (const auto& shop : kApPawnshops) {
+        const float dx = shop.x - x, dy = shop.y - y, dz = shop.z - z;
+        if (dx * dx + dy * dy + dz * dz < reach * reach)
+            return true;
+    }
+    return false;
+}
+
+static const uintptr_t kApStatsMoney = 0x70;   // Chuck's money, in the stats block (the same place "setmoney" writes)
+static long long g_ap_money_seen = -1;
+static DWORD g_ap_money_seen_at = 0;
+static long long g_ap_money_paid = 0;      // money that has been leaving the wallet over the last ticks, not yet judged
+static bool g_ap_money_paid_in_shop = false;
+
+// A payment is judged once the wallet has stopped going down: its whole amount is matched against the boxes.
+static void ApJudgePayment() {
+    const long long paid = g_ap_money_paid;
+    const bool in_shop = g_ap_money_paid_in_shop;
+    g_ap_money_paid = 0;
+    g_ap_money_paid_in_shop = false;
+    const int box = ApBoxForPrice(paid);
+    if (box < 0)
+        return;
+    if (!in_shop) {
+        Log("AP: $%lld left the wallet (the price of %s), but Chuck is not in a pawnshop; not counted", paid, kApGiftBoxes[box].name);
+        return;
+    }
+    const std::string key = "box_" + std::to_string(box);
+    const bool again = ApStateGet(key) != 0;
+    Log("AP: gift box bought for $%lld: %s%s", paid, kApGiftBoxes[box].name, again ? " (bought before; no check)" : "");
+    if (again)
+        return;
+    ApStateSet(key, 1);
+    if (box < g_ap_option_boxes)
+        ApSendLine(kApGiftBoxes[box].name);
+}
+
+// Called once a tick, before items are handed out (money items would hide a purchase made in the same tick).
+// The wallet may drop in one step or count down over a few ticks (not known yet), so the drops are added up and
+// judged on the first tick the wallet holds still or grows.
+static void ApWatchPurchases(uintptr_t stats, DWORD now) {
+    uint32_t money = 0;
+    if (!SafeRead32(stats + kApStatsMoney, &money) || money > 2000000000u) {
+        g_ap_money_seen = -1;
+        g_ap_money_paid = 0;
+        return;
+    }
+    const long long before = g_ap_money_seen;
+    const bool fresh = before < 0 || now - g_ap_money_seen_at > 5000;   // a menu or a load lay between: no comparing
+    g_ap_money_seen = money;
+    g_ap_money_seen_at = now;
+    if (fresh) {
+        g_ap_money_paid = 0;
+        return;
+    }
+    if (static_cast<long long>(money) < before) {
+        if (g_ap_money_paid == 0) {
+            const uint32_t player = ApFindPlayer();
+            uint32_t x = 0, y = 0, z = 0;
+            g_ap_money_paid_in_shop = player != 0 && SafeRead32(player + 0x1C, &x) && SafeRead32(player + 0x20, &y)
+                && SafeRead32(player + 0x24, &z) && ApNearPawnshop(BitsToFloat(x), BitsToFloat(y), BitsToFloat(z), 40.0f);
+        }
+        g_ap_money_paid += before - static_cast<long long>(money);
+        return;
+    }
+    if (g_ap_money_paid > 0)
+        ApJudgePayment();
+}
+
+// After the plugin itself has changed the money (an item, a command), so that is never taken for a purchase.
+static void ApMoneySettled(uintptr_t stats, DWORD now) {
+    uint32_t money = 0;
+    if (SafeRead32(stats + kApStatsMoney, &money) && money <= 2000000000u) {
+        g_ap_money_seen = money;
+        g_ap_money_seen_at = now;
+    }
 }
 
 static void ApOnKeyItem(int item_id) {
     Log("AP: key item %d received from the game", item_id);
     if (item_id != kApZombrexKeyItem)
         return;
+
+    const uint32_t player = ApFindPlayer();
+    uint32_t x = 0, y = 0, z = 0;
+    if (player != 0 && SafeRead32(player + 0x1C, &x) && SafeRead32(player + 0x20, &y) && SafeRead32(player + 0x24, &z)) {
+        if (ApIsPawnshopSpot(BitsToFloat(x), BitsToFloat(y), BitsToFloat(z))) {
+            Log("AP: that Zombrex was bought at a pawnshop (Chuck at %g, %g, %g); not counted as found",
+                BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
+            return;
+        }
+        Log("AP: Zombrex picked up with Chuck at %g, %g, %g", BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
+    }
 
     const long long found = ApStateGet("zombrex_found") + 1;
     ApStateSet("zombrex_found", found);
@@ -842,6 +1462,351 @@ static uint32_t ApFindParty() {
     return g_ap_party;
 }
 
+// The health bar on screen keeps its own count of health blocks and only refreshes it when the pause menu closes,
+// so a new block stayed invisible until then (seen 2026-11-17). The game's routine at 0x007F1E80 (this = the
+// on-screen display, no other arguments) copies the count from the stats block and shows or hides each of the 12
+// block pictures; calling it after an upgrade makes the block appear at once (proven the same night, up and down).
+// The display starts with 0x00CAEC40, holds the stats block's address at +0x1C and its block count at +0x1D8.
+static const uintptr_t kHudVtableOffset = 0x8AEC40;            // 0x00CAEC40
+static const uintptr_t kHudRefreshBlocksFunction = 0x3F1E80;   // 0x007F1E80
+static const uint32_t kHudStatsAt = 0x1C, kHudBlocksAt = 0x1D8;
+static const uintptr_t kStatsHealthBlocks = 0x5C;
+static uint32_t g_ap_hud;
+
+static bool ApIsHud(uint32_t hud, uintptr_t stats) {
+    uint32_t vtable = 0, its_stats = 0, blocks = 0;
+    return hud >= 0x10000 && SafeRead32(hud, &vtable) && vtable == g_exe_start + kHudVtableOffset &&
+           SafeRead32(hud + kHudStatsAt, &its_stats) && its_stats == stats &&
+           SafeRead32(hud + kHudBlocksAt, &blocks) && blocks <= 12;
+}
+
+static uint32_t ApFindHud(uintptr_t stats) {
+    if (ApIsHud(g_ap_hud, stats))
+        return g_ap_hud;
+
+    g_ap_hud = 0;
+    const uint32_t vtable = static_cast<uint32_t>(g_exe_start + kHudVtableOffset);
+    ScanAll(vtable, vtable);
+    for (size_t i = 0; i < g_result_count && i < 64; ++i) {
+        if (ApIsHud(static_cast<uint32_t>(g_results[i]), stats)) {
+            g_ap_hud = static_cast<uint32_t>(g_results[i]);
+            Log("AP: on-screen display found at 0x%08X", g_ap_hud);
+            break;
+        }
+    }
+    return g_ap_hud;
+}
+
+// Makes the health bar show the number of blocks Chuck now has. If the display cannot be found the block still
+// appears the next time the pause menu closes, as before.
+static DWORD g_ap_bar_retry_until;   // not 0: the health bar still has to be refreshed; keep trying until this time
+
+static bool ApTryRefreshHealthBar(uintptr_t stats) {
+    const uint32_t hud = ApFindHud(stats);
+    uint32_t result = 0;
+    return hud != 0 && CallOnMainThread(g_exe_start + kHudRefreshBlocksFunction, hud, 0, nullptr, 0, &result);
+}
+
+// Right after a load the display is often not there yet (seen 2026-11-18 with an upgrade that arrived as the game
+// went live), so a refresh that fails is tried again every tick for fifteen seconds.
+static void ApRefreshHealthBar(uintptr_t stats) {
+    if (ApTryRefreshHealthBar(stats)) {
+        g_ap_bar_retry_until = 0;
+        return;
+    }
+    if (g_ap_bar_retry_until == 0)
+        Log("AP: the health bar is not there to refresh yet; trying again for a few seconds");
+    g_ap_bar_retry_until = GetTickCount() + 15000;
+    if (g_ap_bar_retry_until == 0)
+        g_ap_bar_retry_until = 1;
+}
+
+static void ApRetryHealthBar(uintptr_t stats, DWORD now) {
+    if (g_ap_bar_retry_until == 0)
+        return;
+    if (ApTryRefreshHealthBar(stats)) {
+        Log("AP: the health bar is refreshed now");
+        g_ap_bar_retry_until = 0;
+    } else if (static_cast<LONG>(now - g_ap_bar_retry_until) > 0) {
+        Log("AP: the health bar could not be refreshed; the new block shows after the pause menu is next closed");
+        g_ap_bar_retry_until = 0;
+    }
+}
+
+// Chuck's five stats (health blocks, item slots, attack, speed, throw distance; kApStats in Tables.h).
+// With the "level_up_stats" option off, which is the default, levelling up no longer raises them: the plugin
+// holds each at its starting value plus the upgrade items handed out, and puts it back when the game changes it.
+// The starting values are noted, per multiworld, the first time the game is seen live (base_XX in the state
+// file); the upgrades handed out are counted there too (up_XX). Because the count is kept outside the save,
+// loading an older save gives Chuck his upgrades back.
+static bool g_ap_option_level_stats = false;
+
+static uint32_t ApStatCap(uint32_t offset) {
+    for (const auto& stat : kApStats)
+        if (stat.offset == offset)
+            return stat.cap;
+    return 0;
+}
+
+static std::string ApStatKey(const char* what, uint32_t offset) {
+    char key[32];
+    snprintf(key, sizeof(key), "%s_%02X", what, offset);
+    return key;
+}
+
+// Health blocks and item slots are never 0; the other three can be. False means the stats block is not ready.
+static bool ApReadStat(uintptr_t stats, uint32_t offset, uint32_t* value) {
+    const uint32_t least = offset == 0x5C || offset == 0x60 ? 1 : 0;
+    return SafeRead32(stats + offset, value) && *value >= least && *value <= ApStatCap(offset);
+}
+
+static void ApHoldStats(uintptr_t stats) {
+    if (g_ap_option_level_stats)
+        return;
+    const size_t count = sizeof(kApStats) / sizeof(kApStats[0]);
+    uint32_t now[sizeof(kApStats) / sizeof(kApStats[0])] = {};
+    for (size_t i = 0; i < count; ++i)
+        if (!ApReadStat(stats, kApStats[i].offset, &now[i]))
+            return;
+
+    if (ApStateGet("stats_noted") == 0) {
+        for (size_t i = 0; i < count; ++i) {
+            const long long handed = ApStateGet(ApStatKey("up", kApStats[i].offset));
+            ApStateSet(ApStatKey("base", kApStats[i].offset), now[i] > handed ? now[i] - handed : 0);
+        }
+        ApStateSet("stats_noted", 1);
+        Log("AP: Chuck's starting stats noted (health %u, slots %u, attack %u, speed %u, throw %u); levelling up will not raise them",
+            now[0], now[1], now[2], now[3], now[4]);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t offset = kApStats[i].offset;
+        long long want = ApStateGet(ApStatKey("base", offset)) + ApStateGet(ApStatKey("up", offset));
+        if (want > kApStats[i].cap)
+            want = kApStats[i].cap;
+        if (now[i] == static_cast<uint32_t>(want))
+            continue;
+        SafeWrite32(stats + offset, static_cast<uint32_t>(want));
+        Log("AP: stat at +0x%02X put back to %lld (the game had %u)", offset, want, now[i]);
+        if (offset == kStatsHealthBlocks) {
+            // Fewer blocks than health would leave the bar overfull: bring health down to fit, then redraw.
+            uint32_t bits = 0;
+            const float most = static_cast<float>(want) * 100.0f;
+            if (SafeRead32(stats + kStatsHealth, &bits) && BitsToFloat(bits) > most) {
+                uint32_t new_bits = 0;
+                memcpy(&new_bits, &most, sizeof(new_bits));
+                SafeWrite32(stats + kStatsHealth, new_bits);
+            }
+            ApRefreshHealthBar(stats);
+        }
+    }
+}
+
+// Combo cards and moves (found and proven in game 2026-11-17: two level-ups compared with "snap"/"changes", then
+// Gem Blower and Curb Stomp switched on by hand; the card showed in the pause menu and the move worked at once).
+//   Cards: 50 entries of 3 bytes from stats + 0x280, in the game's CardIndexNumber order. First byte 1 = owned.
+//          (Second byte 1 = marked NEW in the pause menu; third byte is 1 for a combo made without its card.)
+//   Moves: 15 records of 0x1C bytes; a record's name text id (2225 to 2240, no 2239) is at stats + 0xDC + 0x1C * i
+//          and its "learned" flag 0x14 after that. A move's number in Tables.h is its text id minus 2225.
+// With "combo_cards_as_items" / "moves_as_items" on, the plugin decides what Chuck has, the same way it holds
+// his stats: what he had when this multiworld first saw the save ("base_card_<n>", "base_move_<n>") plus what
+// has been received ("card_<n>", "move_<n>"). A level-up or poster that teaches one is undone within a second;
+// the poster is still a check. With an option off, that kind is left to the game.
+static bool g_ap_option_cards_items = false;
+static bool g_ap_option_moves_items = false;
+static const uintptr_t kStatsCards = 0x280, kStatsMoveNames = 0xDC, kMoveRecordSize = 0x1C, kMoveLearned = 0x14;
+static const int kCardCount = 50, kMoveCount = 15;
+
+static bool ApReadByte(uintptr_t address, uint32_t* value) {
+    uint32_t word = 0;
+    if (!SafeRead32(address & ~static_cast<uintptr_t>(3), &word))
+        return false;
+    *value = (word >> ((address & 3) * 8)) & 0xFF;
+    return true;
+}
+
+static bool ApWriteByte(uintptr_t address, uint32_t value) {
+    const uintptr_t aligned = address & ~static_cast<uintptr_t>(3);
+    const uint32_t shift = static_cast<uint32_t>(address & 3) * 8;
+    uint32_t word = 0;
+    if (!SafeRead32(aligned, &word))
+        return false;
+    return SafeWrite32(aligned, (word & ~(0xFFu << shift)) | ((value & 0xFF) << shift));
+}
+
+// The record of a move in the stats block, by the move's number, or 0. The table is only trusted if all 15
+// records carry a move's text id; otherwise this is not the game version it was worked out on.
+static uintptr_t ApMoveFlag(uintptr_t stats, int move) {
+    uintptr_t found = 0;
+    for (int i = 0; i < kMoveCount; ++i) {
+        uint32_t text = 0;
+        const uintptr_t name = stats + kStatsMoveNames + kMoveRecordSize * i;
+        if (!SafeRead32(name, &text) || text < 2225 || text > 2240)
+            return 0;
+        if (static_cast<int>(text) - 2225 == move)
+            found = name + kMoveLearned;
+    }
+    return found;
+}
+
+// True if the 50 card entries look like card entries: each of the three bytes is 0 or 1. The second byte is the
+// "NEW" mark: 1 until the player has looked at the card in the pause menu (seen in game 2026-11-17: after the
+// menu was opened, owned cards read 01 00 00, and a check that wanted that byte to be 1 stopped every card item).
+static bool ApCardsLookRight(uintptr_t stats) {
+    for (int n = 0; n < kCardCount * 3; ++n) {
+        uint32_t value = 2;
+        if (!ApReadByte(stats + kStatsCards + n, &value) || value > 1)
+            return false;
+    }
+    return true;
+}
+
+static void ApHoldCardsAndMoves(uintptr_t stats) {
+    if (stats == 0)
+        return;
+    // Whatever the options say, a card or move this multiworld has handed over is put back if a load of an older
+    // save has lost it.
+    if (!g_ap_option_cards_items && ApCardsLookRight(stats)) {
+        for (int n = 0; n < kCardCount; ++n) {
+            uint32_t owned = 1;
+            if (ApStateGet("card_" + std::to_string(n)) != 0 && ApReadByte(stats + kStatsCards + 3 * n, &owned) && owned == 0)
+                ApWriteByte(stats + kStatsCards + 3 * n, 1);
+        }
+    }
+    if (!g_ap_option_moves_items) {
+        for (int move = 0; move <= 15; ++move) {
+            uint32_t learned = 1;
+            if (ApStateGet("move_" + std::to_string(move)) == 0)
+                continue;
+            const uintptr_t flag = ApMoveFlag(stats, move);
+            if (flag != 0 && SafeRead32(flag, &learned) && learned == 0)
+                SafeWrite32(flag, 1);
+        }
+    }
+    if (g_ap_option_cards_items && ApCardsLookRight(stats)) {
+        const bool first = ApStateGet("cards_noted") == 0;
+        for (int n = 0; n < kCardCount; ++n) {
+            const uintptr_t at = stats + kStatsCards + 3 * n;
+            uint32_t owned = 0;
+            ApReadByte(at, &owned);
+            const std::string number = std::to_string(n);
+            if (first && owned != 0)
+                ApStateSet("base_card_" + number, 1);
+            const uint32_t wanted = (ApStateGet("base_card_" + number) != 0 || ApStateGet("card_" + number) != 0) ? 1 : 0;
+            if (owned != wanted)
+                ApWriteByte(at, wanted);
+        }
+        if (first) {
+            ApStateSet("cards_noted", 1);
+            Log("AP: combo cards are held; the ones Chuck already had were noted");
+        }
+    }
+    if (g_ap_option_moves_items && ApMoveFlag(stats, 0) != 0) {
+        const bool first = ApStateGet("moves_noted") == 0;
+        for (int i = 0; i < kMoveCount; ++i) {
+            uint32_t text = 0, learned = 0;
+            const uintptr_t name = stats + kStatsMoveNames + kMoveRecordSize * i;
+            if (!SafeRead32(name, &text) || !SafeRead32(name + kMoveLearned, &learned))
+                continue;
+            const std::string number = std::to_string(static_cast<int>(text) - 2225);
+            if (first && learned != 0)
+                ApStateSet("base_move_" + number, 1);
+            const uint32_t wanted = (ApStateGet("base_move_" + number) != 0 || ApStateGet("move_" + number) != 0) ? 1 : 0;
+            if (learned != wanted)
+                SafeWrite32(name + kMoveLearned, wanted);
+        }
+        if (first) {
+            ApStateSet("moves_noted", 1);
+            Log("AP: moves are held; the ones Chuck already knew were noted");
+        }
+    }
+}
+
+// The level-up routine (0x00844B70, one argument: a "say nothing" flag) announces each level and its reward. Both
+// announcements test that flag with the same instruction, "cmp byte ptr [esp+0x1DC], 0":
+//   0x00844CB4 before "LEVEL UP", and 0x00844E95 before the reward's line, with the line's text id in eax
+//   (3119 health, 3120 inventory, 3121 speed, 3122 attack, 3123 ranged, 3146 combo card, 3147 new move).
+// When the plugin is going to take a reward straight back (a stat it holds, a card or move that is an item here),
+// the announcement would be a lie, so the hook on the second place sets the flag for that one test, and the hook
+// on the first place puts it back before the next level is announced (a gain of several levels loops).
+// Found 2026-11-17 from the game's messages during a level-up; the flag was read off the routine itself.
+static const uintptr_t kLevelNoticeTest = 0x444CB4, kRewardNoticeTest = 0x444E95, kQuietFlagOffset = 0x1DC;
+static SafetyHookMid g_ap_reward_hook, g_ap_level_hook;
+static bool g_ap_notice_hooks_installed = false;
+static bool g_ap_quiet_set = false;
+static uint32_t g_ap_quiet_address = 0, g_ap_quiet_was = 0, g_ap_quiet_count = 0;
+static long g_ap_notices_hidden = 0;
+
+static bool ApRewardIsTakenBack(uint32_t text) {
+    if (!g_ap_active)
+        return false;
+    if (text >= 3119 && text <= 3123)
+        return !g_ap_option_level_stats;
+    if (text == 3146)
+        return g_ap_option_cards_items;
+    if (text == 3147)
+        return g_ap_option_moves_items;
+    return false;
+}
+
+static void ApOnRewardNotice(SafetyHookContext& context) {
+    const uint32_t flag = static_cast<uint32_t>(context.esp + kQuietFlagOffset);
+    uint32_t was = 0;
+    g_ap_quiet_set = false;
+    if (!ApRewardIsTakenBack(static_cast<uint32_t>(context.eax)) || !ApReadByte(flag, &was) || was != 0)
+        return;
+    if (ApWriteByte(flag, 1)) {
+        g_ap_quiet_set = true;
+        g_ap_quiet_address = flag;
+        g_ap_quiet_was = was;
+        g_ap_quiet_count = static_cast<uint32_t>(context.ebp);   // levels still to announce, before this one is counted off
+        ++g_ap_notices_hidden;
+    }
+}
+
+static void ApOnLevelNotice(SafetyHookContext& context) {
+    // Only the next turn of the same loop: same place on the stack, and one fewer level left.
+    if (g_ap_quiet_set && g_ap_quiet_address == static_cast<uint32_t>(context.esp + kQuietFlagOffset)
+        && static_cast<uint32_t>(context.ebp) + 1 == g_ap_quiet_count)
+        ApWriteByte(g_ap_quiet_address, g_ap_quiet_was);
+    g_ap_quiet_set = false;
+}
+
+static void ApInstallNoticeHooks() {
+    for (const uintptr_t offset : { kLevelNoticeTest, kRewardNoticeTest }) {
+        uint32_t first = 0, second = 0;
+        if (!SafeRead32(g_exe_start + offset, &first) || !SafeRead32(g_exe_start + offset + 4, &second)
+            || first != 0xDC24BC80 || second != 0x00000001) {
+            Log("AP: level-up announcement code not as expected at 0x%08X; rewards that are taken back will still be announced",
+                static_cast<unsigned int>(g_exe_start + offset));
+            return;
+        }
+    }
+    g_ap_level_hook = safetyhook::create_mid(reinterpret_cast<void*>(g_exe_start + kLevelNoticeTest), &ApOnLevelNotice);
+    g_ap_reward_hook = safetyhook::create_mid(reinterpret_cast<void*>(g_exe_start + kRewardNoticeTest), &ApOnRewardNotice);
+    g_ap_notice_hooks_installed = true;
+    Log("AP: level-up announcement watcher installed");
+}
+
+static void ApRemoveNoticeHooks() {
+    if (g_ap_notice_hooks_installed) {
+        g_ap_reward_hook.reset();
+        g_ap_level_hook.reset();
+    }
+    g_ap_notice_hooks_installed = false;
+}
+
+// Hands one card or move to Chuck now. False if the stats block does not look as expected (try again later).
+static bool ApGiveCardOrMove(uintptr_t stats, bool card, int number) {
+    if (stats == 0)
+        return false;
+    if (card)
+        return number >= 0 && number < kCardCount && ApCardsLookRight(stats) && ApWriteByte(stats + kStatsCards + 3 * number, 1)
+            && ApWriteByte(stats + kStatsCards + 3 * number + 1, 1);   // and marked NEW, as the game does
+    const uintptr_t flag = ApMoveFlag(stats, number);
+    return flag != 0 && SafeWrite32(flag, 1);
+}
+
 // How many people are following Chuck, or -1 when that cannot be read.
 static int ApPartyCount() {
     const uint32_t party = ApFindParty();
@@ -899,7 +1864,103 @@ static bool ApNakedTrap() {
 
 // Springs a trap. False means it could not be done right now. Traps that are not built yet count as done
 // (their message box still shows).
+// Which level is loaded. The game keeps the names of the files it has open in a table inside its own data
+// (seen 2026-11-18 between 0x00E33000 and 0x00E37000), and every level opens its own display settings files:
+// in the safe house "data/datafile/shader_settings/safehouse.csv" plus _medical, _security and _basement;
+// in Royal Flush Plaza royal_flush_mall, _roysmart, _utility and _stores, with none of the safe house's left.
+// The level is what most of those names start with ("safehouse", "royal_flush"); "" if none are found.
+static std::string ApLevelFromNames(const std::string& memory) {
+    static const char kMarker[] = "shader_settings/";
+    std::vector<std::string> names;
+    for (size_t at = memory.find(kMarker); at != std::string::npos; at = memory.find(kMarker, at + 1)) {
+        size_t end = at + sizeof(kMarker) - 1;
+        const size_t begin = end;
+        while (end < memory.size() && end - begin < 48 && ((memory[end] >= 'a' && memory[end] <= 'z') || (memory[end] >= '0' && memory[end] <= '9') || memory[end] == '_'))
+            ++end;
+        if (end > begin && memory.compare(end, 4, ".csv") == 0)
+            names.push_back(memory.substr(begin, end - begin));
+    }
+    // Two or more safe house names mean the safe house (it opens four: safehouse, _medical, _security and
+    // _basement). Right after a load the table can still hold the last level's names as well (seen 2026-12-12:
+    // a naked trap went off in the safe house while this said "royal_flush"), and a trap that waits a little
+    // too long is far better than one that goes off during a Katey hand-over. One stray name is not enough.
+    size_t safe_house_names = 0;
+    for (const std::string& name : names)
+        if (name.compare(0, 9, "safehouse") == 0)
+            ++safe_house_names;
+    if (safe_house_names >= 2)
+        return "safehouse";
+    // The biggest group of names that share their first word wins; the level is what that whole group shares.
+    std::string best;
+    size_t best_count = 0;
+    for (const std::string& name : names) {
+        const std::string word = name.substr(0, name.find('_'));
+        std::string shared;
+        size_t count = 0;
+        for (const std::string& other : names) {
+            if (other.substr(0, other.find('_')) != word)
+                continue;
+            if (count++ == 0) {
+                shared = other;
+                continue;
+            }
+            size_t same = 0;
+            while (same < shared.size() && same < other.size() && shared[same] == other[same])
+                ++same;
+            shared.resize(same);
+        }
+        while (!shared.empty() && shared.back() == '_')
+            shared.pop_back();
+        if (count > best_count) {
+            best_count = count;
+            best = shared;
+        }
+    }
+    return best;
+}
+
+static std::string g_ap_level;
+static DWORD g_ap_level_read_at;
+
+static const std::string& ApCurrentLevel() {
+    const DWORD now = GetTickCount();
+    if (g_ap_level_read_at != 0 && now - g_ap_level_read_at < 2000)
+        return g_ap_level;
+    g_ap_level_read_at = now != 0 ? now : 1;
+
+    std::string memory;
+    uint32_t value = 0;
+    if (SafeRead32(0x00E30000, &value)) {
+        memory.reserve(0x8000);
+        for (uintptr_t address = 0x00E30000; address < 0x00E38000; address += 4) {
+            if (!SafeRead32(address, &value))
+                value = 0;
+            memory.append(reinterpret_cast<const char*>(&value), 4);
+        }
+    }
+    const std::string level = ApLevelFromNames(memory);
+    if (level != g_ap_level) {
+        std::string seen;
+        for (size_t at = memory.find("shader_settings/"); at != std::string::npos && seen.size() < 400; at = memory.find("shader_settings/", at + 1))
+        {
+            const size_t end = memory.find(".csv", at);
+            const size_t length = end == std::string::npos || end - at - 16 > 40 ? 24 : end - at - 16;
+            seen += " " + memory.substr(at + 16, length);
+        }
+        Log("AP: level is now \"%s\" (files:%s)", level.c_str(), seen.c_str());
+        g_ap_level = level;
+    }
+    return g_ap_level;
+}
+
+static bool ApInSafeHouse() {
+    return ApCurrentLevel().compare(0, 9, "safehouse") == 0;
+}
+
 static bool ApRunTrap(int trap) {
+    // No trap goes off in the safe house: it is owed, and runs once Chuck is back outside.
+    if (ApInSafeHouse())
+        return false;
     switch (trap) {
     case kApTrapNaked:
         return ApNakedTrap();
@@ -939,9 +2000,79 @@ static bool ApApplyItem(const ApItem& item, uintptr_t stats) {
         InterlockedExchange(&g_ap_self_giving, 0);
         return done;
     }
-    case kApItemCaseGate:
-        ApStateSet("gate_" + std::to_string(item.value), 1);  // Recorded; the game does not hold cases back yet.
+    case kApItemKey: {
+        // A key item, handed over with the game's own routine, the same way as Zombrex (value = the key's id).
+        // NOT YET SEEN IN GAME for anything but Zombrex.
+        const uint32_t arguments[2] = { static_cast<uint32_t>(item.value), 0 };
+        InterlockedExchange(&g_ap_self_giving, 1);
+        const bool done = CallOnMainThread(g_exe_start + kGiveKeyItemFunction, static_cast<uint32_t>(stats), 0, arguments, 2, &result);
+        InterlockedExchange(&g_ap_self_giving, 0);
+        return done;
+    }
+    case kApItemCaseGate: {
+        // A named gate ("Case 3 Missions", seeds before 2026-12-13) opens its own case. The progressive gate
+        // (value 0) opens the lowest case still closed, whichever copy it is.
+        int number = item.value;
+        if (number == 0) {
+            for (int candidate = 2; candidate <= kApLastCase; ++candidate) {
+                if (ApStateGet("gate_" + std::to_string(candidate)) == 0) {
+                    number = candidate;
+                    break;
+                }
+            }
+        }
+        g_ap_last_gate_opened = number;
+        if (number != 0)
+            ApStateSet("gate_" + std::to_string(number), 1);  // ApGateHoldsClock lets the clock run again
         return true;
+    }
+    case kApItemComboCard:
+    case kApItemMove: {
+        // Given to Chuck now, and recorded in the state file ("card_<n>" or "move_<n>") because with the items
+        // options on the plugin, not the save, decides what he has (see ApHoldCardsAndMoves).
+        const bool card = item.kind == kApItemComboCard;
+        ApHoldCardsAndMoves(stats);   // notes what he already had first, if this is the very first look
+        if (!ApGiveCardOrMove(stats, card, item.value))
+            return false;
+        ApStateSet(std::string(card ? "card_" : "move_") + std::to_string(item.value), 1);
+        return true;
+    }
+    case kApItemUpgrade: {
+        // One more of a stat, up to the game's limit for it (proven 2026-11-16 for all five: a plain count in the
+        // stats block, in effect at once and saved with the game).
+        const uint32_t cap = ApStatCap(item.value);
+        uint32_t have = 0;
+        if (cap == 0 || !ApReadStat(stats, item.value, &have))
+            return false;   // not a sane count: the stats block is not ready, try again later
+        if (!g_ap_option_level_stats) {
+            // The plugin holds the stats: count this one, and let the holding routine write the new total.
+            ApHoldStats(stats);   // notes the starting values first, if this is the very first look at them
+            const std::string key = ApStatKey("up", item.value);
+            ApStateSet(key, ApStateGet(key) + 1);
+            ApHoldStats(stats);
+        }
+        else if (have < cap) {
+            SafeWrite32(stats + item.value, have + 1);
+            if (item.value == kStatsHealthBlocks)
+                ApRefreshHealthBar(stats);
+        }
+        else
+            Log("AP: %s: already at the game's limit of %u", item.name, cap);
+
+        if (item.value == kStatsHealthBlocks) {
+            // As in the unmodified game, a new block fills Chuck's health right up (each block is 100 health).
+            // A dead Chuck (health 0) is left alone.
+            uint32_t bits = 0, blocks = 0;
+            if (SafeRead32(stats + kStatsHealthBlocks, &blocks) && blocks <= cap &&
+                SafeRead32(stats + kStatsHealth, &bits) && BitsToFloat(bits) > 0.0f) {
+                const float full = static_cast<float>(blocks) * 100.0f;
+                uint32_t new_bits = 0;
+                memcpy(&new_bits, &full, sizeof(new_bits));
+                SafeWrite32(stats + kStatsHealth, new_bits);
+            }
+        }
+        return true;
+    }
     case kApItemTrap:
         // A trap never holds up the items behind it. One that cannot run right now is owed, and tried again later.
         if (!ApRunTrap(item.value))
@@ -953,13 +2084,18 @@ static bool ApApplyItem(const ApItem& item, uintptr_t stats) {
 }
 
 static std::string ApItemMessage(const ApItem* item, const std::string& name, const std::string& sender) {
+    if (item != nullptr && item->kind == kApItemCaseGate && item->value == 0) {
+        const std::string opened = g_ap_last_gate_opened != 0 ? "Case " + std::to_string(g_ap_last_gate_opened) + " Missions"
+                                                              : "Progressive Case Gate (every case is open already)";
+        return sender.empty() ? opened : opened + " from " + sender;
+    }
     if (item != nullptr && item->kind == kApItemTrap) {
         std::string text = sender.empty() ? name + "!" : sender + " sent a " + name + "!";
         if (item->value == kApTrapButterfingers || item->value == kApTrapSickness)
             text += " (not built yet)";
         return text;
     }
-    return sender.empty() ? "Received " + name : "Received " + name + " from " + sender;
+    return sender.empty() ? name : name + " from " + sender;
 }
 
 struct ApReceivedItem {
@@ -995,10 +2131,30 @@ static bool ApReadItemsFile(std::vector<ApReceivedItem>& items) {
                 g_ap_option_psychopaths = value == "on";
             else if (key == "survivors")
                 g_ap_option_survivors = value == "on";
+            else if (key == "timer_mode")
+                g_ap_option_clock_rate = value == "vanilla" ? kClockRateNormal : kClockRateSlowed;   // "frozen" is not built: slowed
+            else if (key == "spray_checks")
+                g_ap_option_sprays = atoi(value.c_str());
+            else if (key == "gift_boxes")
+                g_ap_option_boxes = atoi(value.c_str());
             else if (key == "katey_gifts")
                 g_ap_option_gifts = value == "on";
             else if (key == "movie_posters")
                 g_ap_option_posters = value == "on";
+            else if (key == "case_gates")
+                g_ap_option_case_gates = value == "on";
+            else if (key == "cases_never_expire")
+                g_ap_option_cases_full = value == "on";
+            else if (key == "combo_cards_as_items")
+                g_ap_option_cards_items = value == "on";
+            else if (key == "moves_as_items")
+                g_ap_option_moves_items = value == "on";
+            else if (key == "second_clock")
+                g_ap_option_second_clock = value == "on";
+            else if (key == "survivors_never_expire")
+                g_ap_option_survivors_full = value == "on";
+            else if (key == "level_up_stats")
+                g_ap_option_level_stats = value == "on";
         }
         else if (line.compare(0, 6, "tally ") == 0) {
             continue;
@@ -1051,7 +2207,12 @@ static void ApHandOutItems(const std::vector<ApReceivedItem>& items, uintptr_t s
             if (received.index > applied || received.index <= applied - g_ap_regive_count)
                 continue;
             const ApItem* const item = ApFindItem(received.name);
-            if (item != nullptr && item->kind != kApItemTrap && item->kind != kApItemCaseGate && ApApplyItem(*item, stats))
+            // Traps are not repeated. Case gates, cards and moves live in the state file, not the save, so there
+            // is nothing to give again. Stat upgrades are the same while the plugin holds the stats (handing one
+            // out again would count it twice); with level-up stats on they are in the save and are given again.
+            const bool kept_outside_the_save = item != nullptr && (item->kind == kApItemCaseGate || item->kind == kApItemComboCard ||
+                item->kind == kApItemMove || (item->kind == kApItemUpgrade && !g_ap_option_level_stats));
+            if (item != nullptr && item->kind != kApItemTrap && !kept_outside_the_save && ApApplyItem(*item, stats))
                 ++given;
         }
         Log("AP: handed out %d of the last %d item(s) again", given, g_ap_regive_count);
@@ -1090,7 +2251,8 @@ static void ApHandOutItems(const std::vector<ApReceivedItem>& items, uintptr_t s
 
         // A few at a time get a message box each; a pile gets one box for the lot.
         if (pending <= 3)
-            ApToast("Archipelago", ApItemMessage(item, received.name, received.sender));
+            ApToast(item != nullptr && item->kind == kApItemTrap ? "Trap" : "Item received", ApItemMessage(item, received.name, received.sender),
+                    item == nullptr ? kToastNormal : item->kind == kApItemCaseGate ? kToastCaseGate : item->progression != 0 ? kToastProgression : kToastNormal);
     }
 
     if (pending > 3 && handed > 0)
@@ -1118,6 +2280,172 @@ static bool ApHandleCommand(const char* line) {
     if (strncmp(line, "deathlink ", 10) == 0) {
         g_ap_deathlink_pending = true;
         g_ap_deathlink_text = line + 10;
+        return true;
+    }
+    if (strcmp(line, "snap") == 0 || strcmp(line, "changes") == 0) {
+        // "snap": remember Chuck's stats block (0x4000 bytes from its start) and his body (0x1A000 bytes).
+        // "changes": list every 4-byte value in them that differs from the last snap. For finding where the game
+        // keeps something: snap, do the thing in the game, then changes.
+        static std::vector<uint32_t> saved[2];
+        static uint32_t saved_base[2];
+        const uint32_t bases[2] = { static_cast<uint32_t>(FindPlayerStats()), ApFindPlayer() };
+        const uint32_t sizes[2] = { 0x4000, 0x1A000 };
+        const char* const names[2] = { "stats", "player" };
+        const bool snap = strcmp(line, "snap") == 0;
+        for (int which = 0; which < 2; ++which) {
+            if (bases[which] == 0) {
+                Log("  %s: not found", names[which]);
+                continue;
+            }
+            if (snap) {
+                saved[which].assign(sizes[which] / 4, 0);
+                saved_base[which] = bases[which];
+                for (uint32_t i = 0; i < sizes[which] / 4; ++i)
+                    SafeRead32(bases[which] + i * 4, &saved[which][i]);
+                Log("  %s at 0x%08X remembered (0x%X bytes)", names[which], bases[which], sizes[which]);
+                continue;
+            }
+            if (saved[which].empty() || saved_base[which] != bases[which]) {
+                Log("  %s: no snap of 0x%08X to compare with (it moved, or snap was not run)", names[which], bases[which]);
+                continue;
+            }
+            int shown = 0, changed = 0;
+            for (uint32_t i = 0; i < sizes[which] / 4; ++i) {
+                uint32_t now_value = 0;
+                if (!SafeRead32(bases[which] + i * 4, &now_value) || now_value == saved[which][i])
+                    continue;
+                ++changed;
+                if (shown < 150) {
+                    ++shown;
+                    Log("  %s+0x%05X: 0x%08X -> 0x%08X (%u -> %u, float %g -> %g)", names[which], i * 4, saved[which][i], now_value,
+                        saved[which][i], now_value, BitsToFloat(saved[which][i]), BitsToFloat(now_value));
+                }
+            }
+            Log("  %s: %d value(s) changed%s", names[which], changed, changed > shown ? " (first 150 shown)" : "");
+        }
+        return true;
+    }
+    if (strncmp(line, "pp ", 3) == 0) {
+        // "pp <amount>": for testing, award PP through the game's own routine, so levels are gained the real way.
+        const int amount = atoi(line + 3);
+        const uintptr_t stats = FindPlayerStats();
+        uint32_t result = 0;
+        const uint32_t arguments[4] = { static_cast<uint32_t>(amount), 0xC20, 1, 0 };
+        if (amount < 1 || amount > 1000000)
+            Log("  pp takes an amount from 1 to 1000000");
+        else if (stats == 0 || !CallOnMainThread(g_exe_start + kAwardPPFunction, static_cast<uint32_t>(stats), 0, arguments, 4, &result))
+            Log("  could not award PP right now");
+        else
+            Log("  %d PP awarded", amount);
+        return true;
+    }
+    if (strncmp(line, "mission ", 8) == 0 || strncmp(line, "open ", 5) == 0) {
+        // "mission <name>": one mission's state and times. "open <name>": put a mission that has not started
+        // where the game will start it now (what the second clock does), to see in game whether it does.
+        const bool open = line[0] == 'o';
+        const char* wanted = line + (open ? 5 : 8);
+        const auto found = g_ap_mission_by_name.find(wanted);
+        if (found == g_ap_mission_by_name.end()) {
+            Log("  no mission called %s (names are as in missions.txt; the list is rebuilt after a load)", wanted);
+            return true;
+        }
+        const long long seconds = ApClockSeconds(GetTickCount());
+        if (open)
+            Log(ApOpenMissionNow(found->second, seconds) ? "  %s moved to start now" : "  %s was not moved (already started, or the clock is unknown)", wanted);
+        uint32_t values[4] = {}, start = 0, duration = 0, display = 0, instance = 0, copy_start = 0, copy_end = 0;
+        ApReadMissionValues(found->second, values);
+        SafeRead32(found->second + kMissionStartTime, &start); SafeRead32(found->second + kMissionDuration, &duration);
+        SafeRead32(found->second + kMissionDisplayName, &display);
+        if (SafeRead32(found->second + 0x104, &instance) && instance != 0) {
+            SafeRead32(instance + 0x28, &copy_start); SafeRead32(instance + kMissionInstanceEnd, &copy_end);
+        }
+        Log("  %s at 0x%08X: state %u (0 not started, 1 running, 2 finished, 3 closed), name text %u, clock %lld", wanted, found->second,
+            values[1], display, seconds);
+        Log("    definition: start %u, length %u; running copy at 0x%08X: start %u, end %u", start, duration, instance, copy_start, copy_end);
+        return true;
+    }
+    if (strncmp(line, "card ", 5) == 0 || strncmp(line, "move ", 5) == 0) {
+        // "card <0..49>" / "move <0..15>": hand one to Chuck now, by its number in Tables.h (no multiworld needed).
+        const uintptr_t stats = FindPlayerStats();
+        const bool card = line[0] == 'c';
+        const int number = atoi(line + 5);
+        Log(ApGiveCardOrMove(stats, card, number) ? "  %s %d given" : "  %s %d could not be given (no such number, or the stats block is not as expected)",
+            card ? "card" : "move", number);
+        return true;
+    }
+    if (strncmp(line, "key ", 4) == 0) {
+        // "key <id>": hand Chuck a key item by the game's own id (85022 sports car, 85023 SUV, 85024 chopper,
+        // 85019 maintenance room). For testing the routine on keys other than Zombrex.
+        const uintptr_t stats = FindPlayerStats();
+        const uint32_t arguments[2] = { static_cast<uint32_t>(atoi(line + 4)), 0 };
+        uint32_t result = 0;
+        InterlockedExchange(&g_ap_self_giving, 1);
+        const bool done = stats != 0 && arguments[0] >= 85000 && arguments[0] < 85100
+            && CallOnMainThread(g_exe_start + kGiveKeyItemFunction, static_cast<uint32_t>(stats), 0, arguments, 2, &result);
+        InterlockedExchange(&g_ap_self_giving, 0);
+        Log(done ? "  key item %u given" : "  key item %u could not be given", arguments[0]);
+        return true;
+    }
+    if (strcmp(line, "timers") == 0) {
+        // Every running mission with its start time, length and what is left on the clock's reckoning.
+        const long long seconds = ApClockSeconds(GetTickCount());
+        Log("timers: clock %lld, full timers cases %s, survivors %s", seconds, g_ap_option_cases_full ? "on" : "off", g_ap_option_survivors_full ? "on" : "off");
+        for (const ApWatchedMission& mission : g_ap_watched_missions) {
+            uint32_t values[4], start = 0, duration = 0;
+            if (!ApReadMissionValues(mission.definition, values) || values[1] != 1)
+                continue;
+            SafeRead32(mission.definition + kMissionStartTime, &start);
+            SafeRead32(mission.definition + kMissionDuration, &duration);
+            char name[40] = "?";
+            ReadTextAt(mission.definition + 0x1C, name, sizeof(name));
+            uint32_t display = 0;
+            SafeRead32(mission.definition + kMissionDisplayName, &display);
+            uint32_t instance = 0, end = 0;
+            if (SafeRead32(mission.definition + 0x104, &instance) && instance != 0)
+                SafeRead32(instance + kMissionInstanceEnd, &end);
+            Log("    %s at 0x%08X: name text %u, start %u, length %u, real end %u, really left %lld", name, mission.definition, display,
+                start, duration, end, static_cast<long long>(end) - seconds);
+        }
+        Log("done");
+        return true;
+    }
+    if (strncmp(line, "gate ", 5) == 0) {
+        // "gate <case> <0|1>": for testing, pretend a case's gate item has or has not arrived.
+        int number = 0, owned = 0;
+        if (sscanf(line + 5, "%d %d", &number, &owned) == 2 && number >= 2 && number <= 7) {
+            ApStateSet("gate_" + std::to_string(number), owned != 0 ? 1 : 0);
+            Log("  Case %d gate item: %s", number, owned != 0 ? "received" : "not received");
+        }
+        else
+            Log("  gate takes a case number from 2 to 7 and 0 or 1");
+        return true;
+    }
+    if (strcmp(line, "clock") == 0 || strncmp(line, "clock ", 6) == 0) {
+        // "clock": what the game's clock reads. "clock <day> <hour> <minute>": set it (day 0 is the first day).
+        const long long seconds = ApClockSeconds(GetTickCount());
+        if (seconds < 0) {
+            Log("  the game's clock was not found");
+            return true;
+        }
+        unsigned day = 0, hour = 0, minute = 0;
+        if (sscanf(line + 5, "%u %u %u", &day, &hour, &minute) == 3 && day <= 6 && hour <= 23 && minute <= 59) {
+            SafeWrite32(g_ap_clock + 0x14, day); SafeWrite32(g_ap_clock + 0x18, hour);
+            SafeWrite32(g_ap_clock + 0x1C, minute); SafeWrite32(g_ap_clock + 0x20, 0);
+            Log("  clock set to day %u, %02u:%02u", day, hour, minute);
+            return true;
+        }
+        uint32_t rate = 0;
+        SafeRead32(g_exe_start + kClockRateOffset, &rate);
+        Log("  clock at 0x%08X: day %lld, %02lld:%02lld:%02lld (%lld seconds), speed %u, case gates %s, holding for case %d",
+            g_ap_clock, seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60, seconds % 60, seconds, rate,
+            g_ap_option_case_gates ? "on" : "off", g_ap_held_case);
+        Log("    full timers: cases %s, survivors %s", g_ap_option_cases_full ? "on" : "off", g_ap_option_survivors_full ? "on" : "off");
+        Log("    second clock %s, running for case %d, at %lld", g_ap_option_second_clock ? "on" : "off", g_ap_band_case, g_ap_band_clock);
+        for (const auto& entry : kApCaseDeadlines)
+            Log("    %s runs out at %lld: state %d", entry.name, entry.deadline, ApMissionState(entry.mission));
+        for (const auto& gate : kApCaseStarts)
+            Log("    Case %d starts at %lld: gate item %s", gate.number, gate.start,
+                ApStateGet("gate_" + std::to_string(gate.number)) != 0 ? "received" : "not received");
         return true;
     }
     if (strncmp(line, "found ", 6) == 0) {
@@ -1263,6 +2591,54 @@ static bool ApHandleCommand(const char* line) {
 
 static DWORD g_ap_last_slow_tick;
 static DWORD g_ap_last_owed_tick;
+static DWORD g_ap_last_live_tick;
+
+// For the client's tracker page: Chuck's five stats, as "name value" lines. The file is rewritten every two seconds
+// while the game is live, so the client can tell from its age whether the game is still being played.
+// A stat that reads outside the game's own limits means the stats block is not ready; nothing is written then.
+static void ApWriteLive(uintptr_t stats, DWORD now) {
+    if (now - g_ap_last_live_tick < 2000)
+        return;
+    g_ap_last_live_tick = now;
+
+    // name, where, least, most. Speed starts at 0 on a new game; health and item slots are never 0.
+    static const struct { const char* name; uintptr_t offset; uint32_t least; uint32_t most; } kLiveStats[] = {
+        { "health", 0x5C, 1, 12 }, { "slots", 0x60, 1, 12 }, { "attack", 0x54, 0, 7 }, { "speed", 0x58, 0, 3 }, { "throw", 0x64, 0, 5 } };
+    std::string text;
+    for (const auto& stat : kLiveStats) {
+        uint32_t value = 0;
+        if (!SafeRead32(stats + stat.offset, &value) || value < stat.least || value > stat.most)
+            return;
+        text += std::string(stat.name) + " " + std::to_string(value) + "\r\n";
+    }
+    // Where Chuck stands (x and z), from which the tracker guesses his area.
+    {
+        const uint32_t player = ApFindPlayer();
+        uint32_t x = 0, z = 0;
+        if (player != 0 && SafeRead32(player + 0x1C, &x) && SafeRead32(player + 0x24, &z)) {
+            char position[64];
+            snprintf(position, sizeof(position), "pos %.1f %.1f\r\n", BitsToFloat(x), BitsToFloat(z));
+            text += position;
+        }
+    }
+    if (!ApCurrentLevel().empty())
+        text += "level " + ApCurrentLevel() + "\r\n";
+    // Which Zombrex posters have been sprayed, by index, for the tracker's per-area lines.
+    {
+        std::string sprayed;
+        const int count = static_cast<int>(sizeof(kApSprayPosters) / sizeof(kApSprayPosters[0]));
+        for (int i = 0; i < count; ++i) {
+            if (ApStateGet("spray_" + std::to_string(i)) != 0)
+                sprayed += (sprayed.empty() ? "" : ",") + std::to_string(i);
+        }
+        text += "sprayed " + (sprayed.empty() ? std::string("-") : sprayed) + "\r\n";
+    }
+    // Movie posters can be used once Case 1-1 has begun; the tracker hides them until then.
+    const int first_case = ApMissionState("Case1-1");
+    if (first_case >= 0)
+        text += std::string("posters_open ") + (first_case >= 1 ? "1" : "0") + "\r\n";
+    ApWriteWholeFile(PathInGameDir(L"dr2_ap_live.txt"), text, false);
+}
 
 static void ApTick() {
     if (InterlockedExchange(&g_ap_activity, 0) != 0 && !g_ap_in_play) {
@@ -1294,6 +2670,9 @@ static void ApTick() {
         case kApEventLevel:
             ApOnLevel(event.a);
             break;
+        case kApEventBonus:
+            ApOnBonus(event.a);
+            break;
         default:
             break;
         }
@@ -1311,6 +2690,10 @@ static void ApTick() {
     if (linked != g_ap_active) {
         g_ap_active = linked;
         Log(linked ? "AP: linked to the client" : "AP: the client is gone; standing by");
+        if (!linked) {
+            ApSetClockRate(kClockRateNormal);   // a normal playthrough keeps the normal clock
+            g_ap_held_case = 0;
+        }
     }
     if (!g_ap_active)
         return;
@@ -1334,6 +2717,8 @@ static void ApTick() {
             g_ap_watched_missions.clear();
             InterlockedExchange(&g_ap_player, 0);
             g_ap_party = 0;
+            g_ap_hud = 0;
+            g_ap_level_seen = 0;
             g_ap_naked_def = 0;
             g_ap_naked_search_misses = 0;
             // A DeathLink that was waiting for Chuck's death is over: the load undid it.
@@ -1344,12 +2729,24 @@ static void ApTick() {
     if (!live || !g_ap_in_play)
         return;
 
+    // The timer option, or a stopped clock while a case waits for its gate item. A single read when nothing changes.
+    ApSetClockRate(ApGateHoldsClock(now) ? 0 : g_ap_option_clock_rate);
+    ApRunSecondClock(now);
+    ApHoldStats(stats);
+    ApHoldCardsAndMoves(stats);
+    ApWriteLive(stats, now);
     ApWatchMissions();
+    ApKeepTimersFull(now);
+    ApReportExpiries();
     ApCheckCounters();
+    ApCheckLevel(stats);
 
     if (g_ap_deathlink_pending)
         ApDoDeathLink(stats);
+    ApRetryHealthBar(stats, now);
+    ApWatchPurchases(stats, now);
     ApHandOutItems(items, stats);
+    ApMoneySettled(stats, now);
 
     // Traps that could not run when they arrived: every ten seconds, one of each kind is tried again.
     if (now - g_ap_last_owed_tick >= 10000) {
@@ -1372,4 +2769,5 @@ static void ApStart() {
 }
 
 static void ApStop() {
+    ApSetClockRate(kClockRateNormal);
 }

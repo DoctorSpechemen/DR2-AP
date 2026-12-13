@@ -5,8 +5,9 @@
     python patch_game.py --restore ["<game folder>"]   put the original files back
 
 What it changes, with the game closed:
-    data/datafile.big           the mod's hidden mission (AP_Bridge) is added to missions.txt
-    data/frontend/str_en.bcs    four lines of text for the phone call
+    data/datafile.big           the mod's hidden mission (AP_Bridge) is added to missions.txt; the pawnshops sell
+                                twenty gift boxes and nothing else (prices in missions.txt, the boxes' look in items.txt)
+    data/frontend/str_en.bcs    four lines of text for the phone call, and the gift boxes' name
 
 The originals are kept beside them as "<name>.original" the first time, and every later run starts from
 those originals, so running this twice is harmless. Nothing of the game's is copied anywhere else.
@@ -19,7 +20,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_GAME = r"C:\Program Files (x86)\Steam\steamapps\common\Dead Rising 2"
-TEXTS = ["88801=Mr. Archipelago", "88802=Frank?", "88803=No? This is Chuck.", "88804=My bad, wrong number."]
+TEXTS = ["88801=Mr. Archipelago", "88802=Frank?", "88803=No? This is Chuck.", "88804=My bad, wrong number.",
+         "88805=Archipelago Gift Basket"] + [f"{88806 + i}=Archipelago Gift Basket" for i in range(20)]   # one per gift box
 MARKER = b"cMissionDefinition AP_Bridge"
 
 
@@ -64,8 +66,11 @@ def patch(game):
         run("unpack.py", source, unpacked)
         missions = os.path.join(work, "missions_ap.txt")
         run("build_ap_mission.py", os.path.join(unpacked, "missions.txt"), missions)
+        shop_missions, shop_items = os.path.join(work, "missions_shops.txt"), os.path.join(work, "items_shops.txt")
+        run("build_ap_shops.py", os.path.join(HERE, "shop_boxes.json"), os.path.join(unpacked, "items.txt"), shop_items,
+            missions, shop_missions)
         built = os.path.join(work, "datafile_ap.big")
-        run("repack.py", source, built, "missions.txt=" + missions)
+        run("repack.py", source, built, "missions.txt=" + shop_missions, "items.txt=" + shop_items)
 
         print("Text (data/frontend/str_en.bcs):")
         text_source = original_of(strings)

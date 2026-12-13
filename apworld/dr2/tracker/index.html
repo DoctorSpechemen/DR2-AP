@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dead Rising 2 Tracker</title>
+<link rel="icon" href="chuck.png">
+<style>
+[hidden] { display: none !important; }
+:root { --y: #FFC400; --o: #FF8000; --r: #FF6A5C; --bg: #0E0E0E; --pan: #181818; --line: #2E2E2E; --txt: #F2F2F2; --dim: #A8A8A8; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--txt); font-family: "Segoe UI", Arial, sans-serif; font-size: 14px; display: flex; flex-direction: column; }
+.hud { font-family: Impact, "Arial Narrow", "Segoe UI", sans-serif; font-style: italic; letter-spacing: 0.5px; text-transform: uppercase; font-weight: normal; }
+header { min-height: 56px; padding: 4px 20px; display: flex; align-items: center; gap: 12px; border-bottom: 4px solid var(--y); background: #000; }
+header img { height: 46px; width: auto; display: block; }
+header .title { font-size: 24px; color: var(--y); }
+header .status { margin-left: auto; font-size: 13px; color: var(--dim); text-align: right; }
+main { flex: 1; display: grid; grid-template-columns: 300px minmax(0, 1fr) 330px; min-height: 0; }
+section { padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+#left { border-right: 1px solid var(--line); overflow-y: auto; }
+#right { border-left: 1px solid var(--line); overflow-y: auto; gap: 10px; }
+h2 { margin: 0; font-size: 16px; color: var(--dim); }
+.group { display: flex; flex-direction: column; gap: 10px; }
+.gates { display: flex; gap: 6px; }
+.gate { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 20px; border: 1px solid #5A5A5A; color: #8C8C8C; }
+.gate.on { background: var(--o); border-color: var(--o); color: #1A0D00; }
+.gaterow { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--dim); padding: 3px 0; border-bottom: 1px solid var(--line); }
+.gaterow .gatename { color: var(--txt); }
+.gaterow.next .gatename, .gaterow.next .gatecount { color: var(--o); }
+.stat { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.stat .name { width: 54px; }
+.stat .cells { display: flex; gap: 2px; flex: 1; }
+.cell { width: 10px; height: 14px; border: 1px solid #5A5A5A; }
+.cell.on { background: var(--y); border-color: var(--y); }
+.stat .num, .counter .num { color: var(--dim); }
+.counter { display: flex; flex-direction: column; gap: 5px; }
+.counter .row { display: flex; justify-content: space-between; }
+.bar { height: 6px; background: #2A2A2A; }
+.bar div { height: 6px; background: var(--y); }
+.rule { height: 1px; background: var(--line); }
+.note { font-size: 13px; color: var(--dim); }
+.maphead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.legend { display: flex; gap: 14px; font-size: 13px; color: var(--dim); flex-wrap: wrap; }
+.sq { width: 10px; height: 10px; display: inline-block; margin-right: 6px; }
+.sq.open { background: var(--y); } .sq.done { background: #4A4A4A; } .sq.locked { border: 2px solid var(--r); }
+#map { position: relative; width: 100%; max-width: 1000px; border: 1px solid var(--line); align-self: center; }
+#map img.base { width: 100%; height: auto; display: block; }
+.pin { position: absolute; z-index: 1; width: 26px; height: 26px; margin: -13px 0 0 -13px; padding: 0; display: flex; align-items: center; justify-content: center; font-size: 15px; font-style: normal; cursor: pointer; border: 2px solid #000; }
+.pin.open { background: var(--y); color: #1A1400; }
+.pin.locked { background: #1A0A08; color: var(--r); border-color: var(--r); }
+.pin.done { background: #3A3A3A; color: #D0D0D0; }
+.pin.sel { outline: 3px solid #FFF; outline-offset: 2px; }
+.pin:focus-visible, .chip:focus-visible, #follow:focus-visible { outline: 3px solid #7FB7FF; outline-offset: 2px; }
+#chuck { position: absolute; z-index: 10; width: 29px; height: 40px; margin: -46px 0 0 6px; pointer-events: none; filter: drop-shadow(1px 0 0 #FFF) drop-shadow(-1px 0 0 #FFF) drop-shadow(0 1px 0 #FFF) drop-shadow(0 -1px 0 #FFF); }
+#chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; }
+.chip { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--pan); border: 1px solid var(--line); color: var(--txt); font: inherit; font-size: 13px; cursor: pointer; text-align: left; min-width: 0; }
+.chip.sel { border: 2px solid var(--y); padding: 6px 9px; }
+.chip .n { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip .c { color: var(--dim); }
+.where { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--dim); min-height: 24px; }
+#follow { font: inherit; font-size: 12px; font-weight: 600; padding: 3px 8px; border: 1px solid #5A5A5A; background: transparent; color: var(--dim); cursor: pointer; }
+#follow.on { background: var(--y); border-color: var(--y); color: #1A1400; }
+#zonename { font-size: 22px; color: var(--y); margin: 0; }
+#activity { display: flex; flex-direction: column; gap: 8px; }
+.feedtabs { display: flex; gap: 4px; }
+.feedtabs button { font: inherit; font-size: 12px; font-weight: 600; padding: 3px 10px; border: 1px solid #5A5A5A; background: transparent; color: var(--dim); cursor: pointer; }
+.feedtabs button.on { background: var(--y); border-color: var(--y); color: #1A1400; }
+.feedtabs button:focus-visible { outline: 3px solid #7FB7FF; outline-offset: 2px; }
+#feed { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); background: var(--pan); padding: 4px 10px; font-size: 13px; }
+.fl { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); line-height: 1.35; }
+.fl:last-child { border-bottom: none; }
+.fl .tm { color: var(--dim); flex: none; width: 40px; font-variant-numeric: tabular-nums; }
+.fl .tx { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fl .who { font-weight: 600; }
+.fl .dim { color: var(--dim); }
+.fl .arrow { font-weight: 700; margin-right: 2px; }
+.fl.in .arrow { color: var(--y); } .fl.out .arrow { color: #9AD0FF; } .fl.self .arrow { color: var(--y); }
+.it { font-weight: 600; }
+.it.progression { color: #B9A3F5; } .it.useful { color: #7FA0F0; } .it.trap { color: #FA8072; } .it.filler { color: #5FD8D8; }
+.fl.chat .tx { color: var(--txt); } .fl.hint .tx { color: #E8D27A; } .fl.server .tx, .fl.deathlink .tx { color: var(--dim); }
+.fl.deathlink .tx { color: #FA8072; }
+.check { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.check .n { flex: 1; }
+.check.done .n { text-decoration: line-through; color: #8C8C8C; }
+.grouphead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 14px; padding-bottom: 4px; border-bottom: 1px solid #5A5A5A; }
+.grouphead .hud { font-size: 15px; color: var(--y); } .grouphead .c { font-size: 12px; color: var(--dim); }
+.check .s { font-size: 13px; }
+.check.info .n { color: var(--dim); font-size: 14px; } .sq.info { background: transparent; border: 1px dashed var(--dim); }
+.check.open .s { color: var(--y); } .check.done .s { color: #8C8C8C; } .check.locked .s { color: var(--r); }
+@media (max-width: 1000px) { main { grid-template-columns: 1fr; } #left, #right { border: 0; border-top: 1px solid var(--line); overflow: visible; } }
+</style>
+</head>
+<body>
+<header>
+<img id="logo" src="logo.png" alt="Dead Rising 2">
+<span class="hud title" id="title">Tracker</span>
+<span class="status" id="status">Starting…</span>
+</header>
+<main>
+<section id="left">
+<div class="group"><h2 class="hud">Case gates</h2><div class="gates" id="gates"></div><div class="note" id="gatenote" hidden>Case gates are off in this game.</div><div class="group" id="gaterows" style="gap: 4px"></div></div>
+<div class="group"><h2 class="hud">Chuck's stats</h2><div class="group" id="stats" style="gap: 9px"></div><div class="note" id="statnote" hidden>Waiting for the game.</div></div>
+<div class="rule"></div>
+<div class="group" id="countgroup" style="gap: 12px"><h2 class="hud">Counted checks</h2><div class="group" id="counters" style="gap: 12px"></div></div>
+<div class="note" id="foot"></div>
+</section>
+<section id="mid" style="gap: 12px">
+<div class="maphead"><h2 class="hud">Fortune City</h2>
+<div class="legend"><span><span class="sq open"></span>Available</span><span><span class="sq done"></span>Checked</span></div></div>
+<div id="map"><img class="base" src="map.jpg" alt="Map of Fortune City"><img id="chuck" src="chuck.png" alt="Chuck is here" hidden></div>
+<div id="chips"></div>
+<div id="activity">
+<div class="maphead"><h2 class="hud">Activity</h2>
+<div class="feedtabs" role="group" aria-label="Show"><button type="button" id="feedmine" class="on">Mine</button><button type="button" id="feedall">Everyone</button></div></div>
+<div id="feed" aria-live="polite"></div>
+</div>
+</section>
+<section id="right">
+<div class="where"><span id="wherelabel">Selected area</span><button id="follow" type="button" hidden>Following Chuck</button></div>
+<h1 class="hud" id="zonename">&nbsp;</h1>
+<div class="note" id="zonesum"></div>
+<div id="checks"></div>
+</section>
+</main>
+<script>
+"use strict";
+var state = null, selected = null, following = true;
+var STAT_ROWS = [["health", "Health", 12], ["slots", "Slots", 12], ["attack", "Attack", 7], ["speed", "Speed", 3], ["throw", "Throw", 5]];
+var NOTE = { open: "Available", done: "Checked" };
+var GROUPS = [{ kind: "case", label: "Cases", strip: "" }, { kind: "psychopath", label: "Psychopaths", strip: "Psychopath: " },
+  { kind: "survivor", label: "Survivors to rescue", strip: "Rescue " }, { kind: "poster", label: "Movie posters", strip: "Movie Poster: " },
+  { kind: "box", label: "Pawnshop gift baskets", strip: "" }];
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function count(zone) { var c = { open: 0, done: 0, locked: 0 }; zone.checks.forEach(function (k) { c[k.state]++; }); return c; }
+function kind(c) { return c.open ? "open" : (c.locked ? "locked" : "done"); }
+function choose(id) { selected = id; following = !!(state && state.area && state.area === id); render(); }
+function render() {
+  var s = state; if (!s) return;
+  document.getElementById("status").textContent = s.connected ? ("Connected as " + s.slot + " · " + s.checked + " / " + s.total + " checks") : "Not connected to a multiworld";
+  var gates = document.getElementById("gates"); gates.textContent = "";
+  for (var g = 2; g <= 7; g++) { var b = el("span", "hud gate" + (s.gates[g] ? " on" : ""), String(g)); b.title = "Case " + g + (s.gates[g] ? " open" : " not open yet"); gates.appendChild(b); }
+  document.getElementById("gatenote").hidden = !s.connected || s.gates_on;
+  var rows = document.getElementById("gaterows"); rows.textContent = "";
+  if (s.gates_on) (s.gate_rows || []).forEach(function (r) {
+    if (r.got || !r.waiting) return;
+    var line = el("div", "gaterow" + (r.case === s.next_gate ? " next" : ""));
+    line.appendChild(el("span", "gatename", r.item));
+    line.appendChild(el("span", "gatecount", r.waiting + (r.waiting === 1 ? " check" : " checks") + (r.case === s.next_gate ? " · next gate" : "")));
+    rows.appendChild(line);
+  });
+  var stats = document.getElementById("stats"); stats.textContent = "";
+  STAT_ROWS.forEach(function (r) {
+    var have = s.stats ? s.stats[r[0]] : null, row = el("div", "stat"), cells = el("span", "cells");
+    row.appendChild(el("span", "name", r[1]));
+    for (var i = 0; i < r[2]; i++) cells.appendChild(el("span", "cell" + (have !== null && i < have ? " on" : "")));
+    row.appendChild(cells); row.appendChild(el("span", "num", (have === null ? "–" : have) + "/" + r[2])); stats.appendChild(row);
+  });
+  document.getElementById("statnote").hidden = !!s.stats;
+  var counters = document.getElementById("counters"); counters.textContent = "";
+  s.counters.forEach(function (c) {
+    var box = el("div", "counter"), row = el("div", "row"), bar = el("div", "bar"), fill = el("div");
+    row.appendChild(el("span", "", c.label)); row.appendChild(el("span", "num", c.got + " / " + c.total));
+    fill.style.width = (c.total ? Math.round(100 * c.got / c.total) : 0) + "%"; bar.appendChild(fill); box.appendChild(row); box.appendChild(bar); counters.appendChild(box);
+  });
+  document.getElementById("foot").textContent = s.connected ? ("Goal: " + s.goal + " · Timer: " + s.timer) : "";
+  var zones = s.zones.filter(function (z) { return z.checks.length || (z.notes && z.notes.length); });
+  if (following && s.area) selected = s.area;
+  if (!selected || !s.zones.some(function (z) { return z.id === selected; })) {
+    var first = zones.filter(function (z) { return count(z).open; })[0] || zones[0] || s.zones[0]; selected = first ? first.id : null;
+  }
+  var map = document.getElementById("map"), chips = document.getElementById("chips");
+  Array.prototype.slice.call(map.querySelectorAll(".pin")).forEach(function (p) { p.remove(); }); chips.textContent = "";
+  zones.forEach(function (z) {
+    var c = count(z), k = kind(c), total = z.checks.length;
+    var pin = el("button", "hud pin " + k + (z.id === selected ? " sel" : ""), String(k === "open" ? c.open : (k === "locked" ? c.locked : 0)));
+    pin.type = "button"; pin.style.left = (z.x * 100) + "%"; pin.style.top = (z.y * 100) + "%";
+    pin.setAttribute("aria-label", z.name + ": " + c.open + " available, " + c.done + " checked, " + c.locked + " locked"); pin.title = z.name;
+    pin.onclick = function () { choose(z.id); }; map.appendChild(pin);
+    var chip = el("button", "chip" + (z.id === selected ? " sel" : "")); chip.type = "button";
+    chip.appendChild(el("span", "sq " + k)); chip.appendChild(el("span", "n", z.name)); chip.appendChild(el("span", "c", c.done + "/" + total));
+    chip.onclick = function () { choose(z.id); }; chips.appendChild(chip);
+  });
+  var chuck = document.getElementById("chuck"), here = s.area ? s.zones.filter(function (z) { return z.id === s.area; })[0] : null;
+  chuck.hidden = !here; if (here) { chuck.style.left = (here.x * 100) + "%"; chuck.style.top = (here.y * 100) + "%"; }
+  var follow = document.getElementById("follow"); follow.hidden = !here; follow.className = following ? "on" : ""; follow.textContent = following ? "Following Chuck" : "Follow Chuck";
+  follow.setAttribute("aria-pressed", following ? "true" : "false");
+  var zone = s.zones.filter(function (z) { return z.id === selected; })[0];
+  document.getElementById("wherelabel").textContent = here && zone && here.id === zone.id ? "Chuck is in" : "Selected area";
+  if (!s.connected) zone = null;
+  document.getElementById("zonename").textContent = zone ? zone.name : (s.connected ? "No area selected" : "Not connected");
+  var list = document.getElementById("checks"); list.textContent = "";
+  if (zone) {
+    var zc = count(zone);
+    var later = zone.hidden ? (" · " + zone.hidden + " more open later") : "";
+    document.getElementById("zonesum").textContent = zone.checks.length ? (zc.done + " of " + zone.checks.length + " checked · " + zc.open + " available" + later)
+      : (zone.hidden ? ("Nothing to do here yet" + later) : ((zone.notes || []).length ? "" : "No checks here in this game."));
+
+    // One short list per kind of check, cases first. Checks already done are left out to save room (the counts
+    // above and on the map still include them); a kind with nothing left to do is not shown at all.
+    GROUPS.forEach(function (g) {
+      var rows = zone.checks.filter(function (k) { return k.kind === g.kind && k.state !== "done"; });
+      if (!rows.length) return;
+      var head = el("div", "grouphead"); head.appendChild(el("span", "hud", g.label)); head.appendChild(el("span", "c", rows.length + " to do")); list.appendChild(head);
+      rows.sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (k) {
+        var row = el("div", "check " + k.state); row.appendChild(el("span", "sq " + k.state));
+        row.appendChild(el("span", "n", k.name.indexOf(g.strip) === 0 ? k.name.slice(g.strip.length) : k.name));
+        row.appendChild(el("span", "s", NOTE[k.state])); list.appendChild(row);
+      });
+    });
+    if ((zone.notes || []).length) {
+      var also = el("div", "grouphead"); also.appendChild(el("span", "hud", "Also in this area")); list.appendChild(also);
+      zone.notes.forEach(function (n) { var row = el("div", "check info"); row.appendChild(el("span", "sq info")); row.appendChild(el("span", "n", n)); list.appendChild(row); });
+    }
+  } else document.getElementById("zonesum").textContent = s.connected ? "" : "Connect the client to a multiworld to see its checks.";
+  document.getElementById("countgroup").hidden = !s.counters.length;
+}
+document.getElementById("follow").onclick = function () { following = !following; render(); };
+// ---------------------------------------------------------------- activity box
+var feedAll = false;
+function span(cls, text) { var e = document.createElement("span"); if (cls) e.className = cls; e.textContent = text; return e; }
+function clock(t) { var d = new Date(t * 1000); return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); }
+function feedLine(e) {
+  var row = document.createElement("div"), tx = span("tx", "");
+  row.appendChild(span("tm", clock(e.t)));
+  if (e.type === "item") {
+    row.className = "fl " + e.dir;
+    var it = span("it " + e.kind, e.item);
+    if (e.dir === "in") { tx.appendChild(span("arrow", "\u2190")); tx.appendChild(it); tx.appendChild(span("dim", " from ")); tx.appendChild(span("who", e.finder)); tx.appendChild(span("dim", " (" + e.location + ")")); }
+    else if (e.dir === "out") { tx.appendChild(span("arrow", "\u2192")); tx.appendChild(it); tx.appendChild(span("dim", " to ")); tx.appendChild(span("who", e.receiver)); tx.appendChild(span("dim", " (" + e.location + ")")); }
+    else if (e.dir === "self") { tx.appendChild(span("arrow", "\u2605")); tx.appendChild(it); tx.appendChild(span("dim", " found at " + e.location)); }
+    else { tx.appendChild(span("who", e.finder)); tx.appendChild(span("dim", " sent ")); tx.appendChild(it); tx.appendChild(span("dim", " to ")); tx.appendChild(span("who", e.receiver)); }
+  } else { row.className = "fl " + e.type; tx.textContent = e.text; }
+  row.appendChild(tx);
+  return row;
+}
+var feedShown = "";
+function renderFeed(s) {
+  var box = document.getElementById("feed"), all = (s && s.feed) || [];
+  // "Mine": your items, hints about you, all chat and DeathLinks. "Everyone": every line, others' items and joins too.
+  var list = all.filter(function (e) {
+    if (feedAll || e.type === "chat" || e.type === "deathlink") return true;
+    return e.type === "item" ? e.dir !== "other" : e.mine;
+  });
+  var key = (feedAll ? "a" : "m") + list.length + ":" + (list.length ? list[list.length - 1].t : 0);
+  if (key === feedShown) return;   // nothing new: leave the box (and where it is scrolled to) alone
+  feedShown = key; box.textContent = "";
+  if (!list.length) { box.appendChild(span("note", s && s.connected ? "Nothing yet. Items you send and receive show up here." : "Connect the client to see what moves in the multiworld.")); return; }
+  for (var i = list.length - 1; i >= 0; i--) box.appendChild(feedLine(list[i]));   // newest at the top
+}
+function feedTab(all) { feedAll = all; document.getElementById("feedall").className = all ? "on" : ""; document.getElementById("feedmine").className = all ? "" : "on"; feedShown = ""; renderFeed(state); }
+document.getElementById("feedmine").onclick = function () { feedTab(false); };
+document.getElementById("feedall").onclick = function () { feedTab(true); };
+
+document.getElementById("logo").onerror = function () { this.remove(); document.getElementById("title").textContent = "Dead Rising 2 Tracker"; };
+function poll() {
+  fetch("state.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (s) { state = s; render(); renderFeed(s); })
+    .catch(function () { document.getElementById("status").textContent = "The Dead Rising 2 Client is not running"; });
+}
+poll(); setInterval(poll, 1000);
+</script>
+</body>
+</html>

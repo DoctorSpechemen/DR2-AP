@@ -2,9 +2,9 @@
 
 struct ApTextCheck { int text_id; const char* location; };
 struct ApSurvivor { const char* internal_name; const char* location; };
-struct ApItem { const char* name; int kind; int value; };
+struct ApItem { const char* name; int kind; int value; int progression; };
 
-enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap };
+enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap, kApItemUpgrade, kApItemComboCard, kApItemMove, kApItemKey };
 enum { kApTrapNaked = 1, kApTrapButterfingers, kApTrapAmbush, kApTrapWrongNumber, kApTrapSickness };
 
 // Story cases in order. A case is finished once its own "Completed" and the next entry's "Activated" were seen.
@@ -181,28 +181,220 @@ static const char* const kApKillLocations[] = {
     "Kill 20,000 Zombies",
 };
 static const int kApMaxLevel = 50;            // locations: "Reach Level <n>", n from 2
-static const int kApMaxKateyGifts = 10;       // locations: "Katey's Gift <n>", n from 1
+static const int kApMaxSprayChecks = 33;      // locations: "Zombrex Poster Sprayed <n>", n from 1
+static const int kApMaxKateyGifts = 11;       // locations: "Katey's Gift <n>", n from 1
 static const int kApMaxZombrexChecks = 8;     // locations: "Zombrex Found <n>", n from 1
 static const int kApZombrexKeyItem = 85001;
 
+// name, kind, value, progression (1 = Archipelago progression item: purple message box)
+static const int kApLastCase = 7;
 static const ApItem kApItems[] = {
-    { "Case 2 Missions", kApItemCaseGate, 2 },
-    { "Case 3 Missions", kApItemCaseGate, 3 },
-    { "Case 4 Missions", kApItemCaseGate, 4 },
-    { "Case 5 Missions", kApItemCaseGate, 5 },
-    { "Case 6 Missions", kApItemCaseGate, 6 },
-    { "Case 7 Missions", kApItemCaseGate, 7 },
-    { "Zombrex", kApItemZombrex, 1 },
-    { "$1,000", kApItemMoney, 1000 },
-    { "$5,000", kApItemMoney, 5000 },
-    { "$10,000", kApItemMoney, 10000 },
-    { "$25,000", kApItemMoney, 25000 },
-    { "1,000 PP", kApItemPP, 1000 },
-    { "5,000 PP", kApItemPP, 5000 },
-    { "10,000 PP", kApItemPP, 10000 },
-    { "Naked Trap", kApItemTrap, kApTrapNaked },
-    { "Butterfingers Trap", kApItemTrap, kApTrapButterfingers },
-    { "Ambush Trap", kApItemTrap, kApTrapAmbush },
-    { "Wrong Number Trap", kApItemTrap, kApTrapWrongNumber },
-    { "Sickness Trap", kApItemTrap, kApTrapSickness },
+    { "Case 2 Missions", kApItemCaseGate, 2, 1 },
+    { "Case 3 Missions", kApItemCaseGate, 3, 1 },
+    { "Case 4 Missions", kApItemCaseGate, 4, 1 },
+    { "Case 5 Missions", kApItemCaseGate, 5, 1 },
+    { "Case 6 Missions", kApItemCaseGate, 6, 1 },
+    { "Case 7 Missions", kApItemCaseGate, 7, 1 },
+    { "Progressive Case Gate", kApItemCaseGate, 0, 1 },   // opens the next case still closed
+    { "Zombrex", kApItemZombrex, 1, 0 },
+    { "Sports Car Key", kApItemKey, 85022, 0 },   // value = the game's key item id
+    { "SUV Key", kApItemKey, 85023, 0 },   // value = the game's key item id
+    { "Chopper Key", kApItemKey, 85024, 0 },   // value = the game's key item id
+    { "Maintenance Room Key", kApItemKey, 85019, 1 },   // value = the game's key item id
+    { "$1,000", kApItemMoney, 1000, 0 },
+    { "$5,000", kApItemMoney, 5000, 0 },
+    { "$10,000", kApItemMoney, 10000, 0 },
+    { "$25,000", kApItemMoney, 25000, 0 },
+    { "$30,000", kApItemMoney, 30000, 0 },
+    { "$60,000", kApItemMoney, 60000, 0 },
+    { "$90,000", kApItemMoney, 90000, 0 },
+    { "1,000 PP", kApItemPP, 1000, 0 },
+    { "5,000 PP", kApItemPP, 5000, 0 },
+    { "10,000 PP", kApItemPP, 10000, 0 },
+    { "Naked Trap", kApItemTrap, kApTrapNaked, 0 },
+    { "Butterfingers Trap", kApItemTrap, kApTrapButterfingers, 0 },
+    { "Ambush Trap", kApItemTrap, kApTrapAmbush, 0 },
+    { "Wrong Number Trap", kApItemTrap, kApTrapWrongNumber, 0 },
+    { "Sickness Trap", kApItemTrap, kApTrapSickness, 0 },
+    { "Health Upgrade", kApItemUpgrade, 0x5C, 0 },   // value = where it is in the stats block
+    { "Inventory Slot", kApItemUpgrade, 0x60, 0 },   // value = where it is in the stats block
+    { "Attack Upgrade", kApItemUpgrade, 0x54, 0 },   // value = where it is in the stats block
+    { "Speed Upgrade", kApItemUpgrade, 0x58, 0 },   // value = where it is in the stats block
+    { "Throw Upgrade", kApItemUpgrade, 0x64, 0 },   // value = where it is in the stats block
+    { "Combo Card: Drill Bucket", kApItemComboCard, 0, 0 },   // value = the game's card number
+    { "Combo Card: I.E.D.", kApItemComboCard, 1, 0 },   // value = the game's card number
+    { "Combo Card: Molotov", kApItemComboCard, 2, 0 },   // value = the game's card number
+    { "Combo Card: Pole Weapon", kApItemComboCard, 3, 0 },   // value = the game's card number
+    { "Combo Card: Air Horn", kApItemComboCard, 4, 0 },   // value = the game's card number
+    { "Combo Card: Gem Blower", kApItemComboCard, 5, 0 },   // value = the game's card number
+    { "Combo Card: Fountain Lizard", kApItemComboCard, 6, 0 },   // value = the game's card number
+    { "Combo Card: Hacker", kApItemComboCard, 7, 0 },   // value = the game's card number
+    { "Combo Card: Ripper", kApItemComboCard, 8, 0 },   // value = the game's card number
+    { "Combo Card: Electric Chair", kApItemComboCard, 9, 0 },   // value = the game's card number
+    { "Combo Card: Flaming Gloves", kApItemComboCard, 10, 0 },   // value = the game's card number
+    { "Combo Card: Heliblade", kApItemComboCard, 11, 0 },   // value = the game's card number
+    { "Combo Card: Fire Spitter", kApItemComboCard, 12, 0 },   // value = the game's card number
+    { "Combo Card: Beer Hat", kApItemComboCard, 13, 0 },   // value = the game's card number
+    { "Combo Card: Sticky Bomb", kApItemComboCard, 14, 0 },   // value = the game's card number
+    { "Combo Card: Driller", kApItemComboCard, 15, 0 },   // value = the game's card number
+    { "Combo Card: Defiler", kApItemComboCard, 16, 0 },   // value = the game's card number
+    { "Combo Card: Hail Mary", kApItemComboCard, 17, 0 },   // value = the game's card number
+    { "Combo Card: Freezer Bomb", kApItemComboCard, 18, 0 },   // value = the game's card number
+    { "Combo Card: Knife Gloves", kApItemComboCard, 19, 0 },   // value = the game's card number
+    { "Combo Card: Roaring Thunder", kApItemComboCard, 20, 0 },   // value = the game's card number
+    { "Combo Card: Super Slicer", kApItemComboCard, 21, 0 },   // value = the game's card number
+    { "Combo Card: Handy Chipper", kApItemComboCard, 22, 0 },   // value = the game's card number
+    { "Combo Card: Dynameat", kApItemComboCard, 23, 0 },   // value = the game's card number
+    { "Combo Card: Electric Rake", kApItemComboCard, 24, 0 },   // value = the game's card number
+    { "Combo Card: Parablower", kApItemComboCard, 25, 0 },   // value = the game's card number
+    { "Combo Card: Boomstick", kApItemComboCard, 26, 0 },   // value = the game's card number
+    { "Combo Card: Auger", kApItemComboCard, 27, 0 },   // value = the game's card number
+    { "Combo Card: Infernal Arms", kApItemComboCard, 28, 0 },   // value = the game's card number
+    { "Combo Card: Porta Mower", kApItemComboCard, 29, 0 },   // value = the game's card number
+    { "Combo Card: Super B.F.G.", kApItemComboCard, 30, 0 },   // value = the game's card number
+    { "Combo Card: Tesla Ball", kApItemComboCard, 31, 0 },   // value = the game's card number
+    { "Combo Card: Spear Launcher", kApItemComboCard, 32, 0 },   // value = the game's card number
+    { "Combo Card: Blitzkrieg", kApItemComboCard, 33, 0 },   // value = the game's card number
+    { "Combo Card: Flamethrower", kApItemComboCard, 34, 0 },   // value = the game's card number
+    { "Combo Card: Rocket Launcher", kApItemComboCard, 35, 0 },   // value = the game's card number
+    { "Combo Card: Tenderizers", kApItemComboCard, 36, 0 },   // value = the game's card number
+    { "Combo Card: Plate Launcher", kApItemComboCard, 37, 0 },   // value = the game's card number
+    { "Combo Card: Blazing Aces", kApItemComboCard, 38, 0 },   // value = the game's card number
+    { "Combo Card: Exsanguinator", kApItemComboCard, 39, 0 },   // value = the game's card number
+    { "Combo Card: Power Guitar", kApItemComboCard, 40, 0 },   // value = the game's card number
+    { "Combo Card: Burning Skull", kApItemComboCard, 41, 0 },   // value = the game's card number
+    { "Combo Card: Laser Sword", kApItemComboCard, 42, 0 },   // value = the game's card number
+    { "Combo Card: Blambow", kApItemComboCard, 43, 0 },   // value = the game's card number
+    { "Combo Card: Holy Arms", kApItemComboCard, 44, 0 },   // value = the game's card number
+    { "Combo Card: Freedom Bear", kApItemComboCard, 45, 0 },   // value = the game's card number
+    { "Combo Card: Paddlesaw", kApItemComboCard, 46, 0 },   // value = the game's card number
+    { "Combo Card: Snowball Cannon", kApItemComboCard, 47, 0 },   // value = the game's card number
+    { "Combo Card: Spiked Bat", kApItemComboCard, 48, 0 },   // value = the game's card number
+    { "Combo Card: Wingman", kApItemComboCard, 49, 0 },   // value = the game's card number
+    { "Move: Haymaker", kApItemMove, 0, 0 },   // value = move number (text id less 2225)
+    { "Move: Jump Kick", kApItemMove, 1, 0 },   // value = move number (text id less 2225)
+    { "Move: Double Leg Drop Kick", kApItemMove, 2, 0 },   // value = move number (text id less 2225)
+    { "Move: Hands Off", kApItemMove, 3, 0 },   // value = move number (text id less 2225)
+    { "Move: Dodge Roll", kApItemMove, 4, 0 },   // value = move number (text id less 2225)
+    { "Move: Foot Sweep", kApItemMove, 5, 0 },   // value = move number (text id less 2225)
+    { "Move: Elbow Drop", kApItemMove, 6, 0 },   // value = move number (text id less 2225)
+    { "Move: Front Kick", kApItemMove, 7, 0 },   // value = move number (text id less 2225)
+    { "Move: Pick Up", kApItemMove, 8, 0 },   // value = move number (text id less 2225)
+    { "Move: Smash", kApItemMove, 9, 0 },   // value = move number (text id less 2225)
+    { "Move: Field Goal", kApItemMove, 10, 0 },   // value = move number (text id less 2225)
+    { "Move: Backdrop", kApItemMove, 11, 0 },   // value = move number (text id less 2225)
+    { "Move: Power Bomb", kApItemMove, 12, 0 },   // value = move number (text id less 2225)
+    { "Move: DDT", kApItemMove, 13, 0 },   // value = move number (text id less 2225)
+    { "Move: Curb Stomp", kApItemMove, 15, 0 },   // value = move number (text id less 2225)
+};
+
+// When each case runs out, in seconds on the game's clock: mission, what to call it, deadline.
+static const struct { const char* mission; const char* name; long long deadline; } kApCaseDeadlines[] = {
+    { "Case1-1", "Case 1-1: Big News", 32400 },
+    { "Case1-2", "Case 1-2: Alive on Location", 61200 },
+    { "Case1-3", "Case 1-3: Insecurity", 61200 },
+    { "Case1-4", "Case 1-4: Alliance", 61200 },
+    { "Case2-1", "Case 2-1: Sign of Life", 73800 },
+    { "Case2-2", "Case 2-2: Ticket to Ride", 106200 },
+    { "Case3-1", "Case 3-1: Boom Town", 126000 },
+    { "Case3-2", "Case 3-2: Run for the Money", 162000 },
+    { "Case4-1", "Case 4-1: The Source", 183600 },
+    { "Case5-1", "Case 5-1: Stake Out", 244800 },
+    { "Case5-2", "Case 5-2: The Getaway", 273600 },
+    { "Case6-1", "Case 6-1: Help Arrives", 295200 },
+    { "Case6-2", "Case 6-2: Last Stand", 320400 },
+    { "Case6-3", "Case 6-3: Lean on Me", 320400 },
+    { "Case6-4", "Case 6-4: Breach", 320400 },
+    { "Case7-1", "Case 7-1: Bad to Worse", 345601 },
+    { "Case7-2", "Case 7-2: The Only Lead", 345601 },
+    { "Case7-3", "Case 7-3: What Lies Beneath", 345601 },
+    { "TheFacts", "The Facts", 370802 },
+};
+
+// When each gated case starts, in seconds on the game's clock.
+static const struct { int number; long long start; } kApCaseStarts[] = {
+    { 2, 70200 },
+    { 3, 122400 },
+    { 4, 169200 },
+    { 5, 241200 },
+    { 6, 291600 },
+};
+
+// Chuck's five stats: where each is in the stats block and the most the game allows.
+static const struct { uint32_t offset; uint32_t cap; } kApStats[] = {
+    { 0x5C, 12 },
+    { 0x60, 12 },
+    { 0x54, 7 },
+    { 0x58, 3 },
+    { 0x64, 5 },
+};
+
+// Pawnshop gift boxes: the price that leaves Chuck's wallet tells which box was bought (all differ).
+static const struct { int price; const char* name; } kApGiftBoxes[] = {
+    { 24000, "Silver Strip Pawnshop Gift Basket 1" },
+    { 128000, "Silver Strip Pawnshop Gift Basket 2" },
+    { 273000, "Silver Strip Pawnshop Gift Basket 3" },
+    { 47000, "Silver Strip Pawnshop Gift Basket 4" },
+    { 193000, "Silver Strip Pawnshop Gift Basket 5" },
+    { 26000, "Platinum Strip Pawnshop Gift Basket 1" },
+    { 118000, "Platinum Strip Pawnshop Gift Basket 2" },
+    { 150000, "Platinum Strip Pawnshop Gift Basket 3" },
+    { 187000, "Platinum Strip Pawnshop Gift Basket 4" },
+    { 365000, "Platinum Strip Pawnshop Gift Basket 5" },
+    { 67000, "Royal Flush Plaza Pawnshop Gift Basket 1" },
+    { 285000, "Royal Flush Plaza Pawnshop Gift Basket 2" },
+    { 447000, "Royal Flush Plaza Pawnshop Gift Basket 3" },
+    { 261000, "Royal Flush Plaza Pawnshop Gift Basket 4" },
+    { 202000, "Royal Flush Plaza Pawnshop Gift Basket 5" },
+    { 89000, "Palisades Mall Pawnshop Gift Basket 1" },
+    { 121000, "Palisades Mall Pawnshop Gift Basket 2" },
+    { 291000, "Palisades Mall Pawnshop Gift Basket 3" },
+    { 129000, "Palisades Mall Pawnshop Gift Basket 4" },
+    { 72000, "Palisades Mall Pawnshop Gift Basket 5" },
+};
+// Where each pawnshop keeps its Zombrex: within 12 units of one of these, Chuck is in a pawnshop.
+static const struct { float x, y, z; } kApPawnshops[] = {
+    { 39.139f, 1.763f, -156.495f },   // silver_strip
+    { -205.929f, -3.235f, 43.035f },   // platinum_strip
+    { 266.984f, 7.753f, -195.046f },   // palisades
+    { -129.592f, 6.958f, -113.838f },   // royal_flush
+};
+
+// Where the Zombrex posters hang, in the game's world. The index is shared with the tracker.
+static const struct { float x, y, z; } kApSprayPosters[] = {
+    { -289.34f, 0.15f, -82.56f },   // royal_flush
+    { -230.87f, 0.08f, -90.67f },   // royal_flush
+    { -93.75f, -0.07f, -93.88f },   // royal_flush
+    { -126.8f, 7.57f, -74.64f },   // royal_flush
+    { -431.99f, -3.09f, -21.19f },   // americana
+    { -370.82f, -3.42f, -64.21f },   // americana
+    { -292.73f, -4.31f, -26.82f },   // americana
+    { 361.79f, 1.63f, -358.04f },   // yucatan
+    { 257.93f, -3.5f, -241.92f },   // yucatan
+    { 139.45f, 0.95f, -54.31f },   // palisades
+    { 176.02f, 1.32f, -117.82f },   // palisades
+    { 250.5f, 0.89f, -131.22f },   // palisades
+    { 245.87f, 8.79f, -107.27f },   // palisades
+    { 237.1f, 8.62f, -193.78f },   // palisades
+    { 97.25f, 3.12f, -9.34f },   // atlantica
+    { 25.41f, 2.93f, -1.19f },   // atlantica
+    { 17.91f, 3.06f, 75.04f },   // atlantica
+    { -257.08f, -0.89f, 145.24f },   // south_plaza
+    { -370.24f, -5.98f, 155.89f },   // south_plaza
+    { -230.99f, -6.01f, 74.33f },   // south_plaza
+    { -103.8f, 10.58f, 43.92f },   // arena
+    { -99.68f, 10.61f, 8.1f },   // arena
+    { -85.36f, 0.24f, -126.04f },   // slot_ranch
+    { -14.79f, 0.14f, -123.21f },   // slot_ranch
+    { 62.96f, 0.13f, -186.05f },   // food_court
+    { 93.77f, 0.27f, -237.64f },   // food_court
+    { 64.29f, 0.44f, -256.05f },   // food_court
+    { -69.39f, -0.09f, 53.21f },   // fortune_park
+    { -141.71f, 0.29f, -18.69f },   // platinum_strip
+    { -1.29f, 1.96f, -75.09f },   // silver_strip
+    { 37.78f, 2.12f, -48.15f },   // silver_strip
+    { 147.34f, 2.17f, -128.2f },   // silver_strip
+    { -264.98f, -5.67f, -29.14f },   // platinum_strip
+    { -195.38f, -2.55f, 31.93f },   // platinum_strip
+    { -370.38f, -3.9f, 95.11f },   // platinum_strip
 };

@@ -2,8 +2,8 @@ from typing import Dict, NamedTuple
 
 from BaseClasses import Item, ItemClassification
 
-from .Data import (ALL_FILLERS, BASE_ID, CASE_GATE_ITEMS, GAME_NAME, RESERVED_COMBO_CARDS, RESERVED_KEYS, RESERVED_UPGRADES,
-                   TRAPS, ZOMBREX_ITEM)
+from .Data import (PROGRESSIVE_GATE, KEY_ITEMS, MAINTENANCE_KEY, ALL_FILLERS, BASE_ID, FILLER_CHOICES, LATE_MONEY_FILLERS, CASE_GATE_ITEMS, COMBO_CARD_ITEMS, GAME_NAME, MOVE_ITEMS, RESERVED_COMBO_CARDS,
+                   RESERVED_KEYS, RESERVED_UPGRADES, TRAPS, UPGRADE_ITEMS, ZOMBREX_ITEM)
 
 
 class DR2Item(Item):
@@ -32,7 +32,20 @@ def _build() -> Dict[str, ItemData]:
         add(name, ItemClassification.filler)
     for name in TRAPS:
         add(name, ItemClassification.trap)
-    code += RESERVED_COMBO_CARDS + RESERVED_KEYS + RESERVED_UPGRADES   # planned groups; keeps later ids from moving
+    for name in COMBO_CARD_ITEMS:            # in the block that was kept free for them
+        add(name, ItemClassification.useful)
+    code += RESERVED_COMBO_CARDS - len(COMBO_CARD_ITEMS)                   # the rest of the cards' block
+    for name in KEY_ITEMS:                                                # then the block kept for keys
+        add(name, ItemClassification.progression if name == MAINTENANCE_KEY else ItemClassification.useful)
+    code += RESERVED_KEYS - len(KEY_ITEMS)
+    for name in UPGRADE_ITEMS:               # useful, not progression: no check needs them (decided 2026-11-24)
+        add(name, ItemClassification.useful)
+    for name in MOVE_ITEMS:                  # fighting moves share the upgrades' block
+        add(name, ItemClassification.useful)
+    for name in LATE_MONEY_FILLERS:          # so do the larger sums of money, added after the ids were fixed
+        add(name, ItemClassification.filler)
+    code += RESERVED_UPGRADES - len(UPGRADE_ITEMS) - len(MOVE_ITEMS) - len(LATE_MONEY_FILLERS)
+    add(PROGRESSIVE_GATE, ItemClassification.progression)   # added 2026-12-13, after every block above
     # Event item used for the goal ("Victory") has no id.
     return table
 
@@ -41,7 +54,11 @@ item_table: Dict[str, ItemData] = _build()
 item_name_to_id: Dict[str, int] = {name: data.code for name, data in item_table.items()}
 
 item_name_groups = {
-    "Case Gates": set(CASE_GATE_ITEMS.values()),
+    "Case Gates": set(CASE_GATE_ITEMS.values()) | {PROGRESSIVE_GATE},
     "Traps": set(TRAPS),
-    "Filler": set(ALL_FILLERS),
+    "Filler": set(FILLER_CHOICES),
+    "Upgrades": set(UPGRADE_ITEMS),
+    "Combo Cards": set(COMBO_CARD_ITEMS),
+    "Moves": set(MOVE_ITEMS),
+    "Keys": set(KEY_ITEMS),
 }

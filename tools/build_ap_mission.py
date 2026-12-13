@@ -5,6 +5,7 @@ The mission runs for the whole game and does nothing by itself. Each part of it 
 
 Usage: python3 build_ap_mission.py <missions.txt in> <missions.txt out>
 """
+import re
 import sys
 
 # Texts added to the game's text table for the Wrong Number trap (see strings_tool.py):
@@ -38,6 +39,13 @@ def write(n, depth=0):
 
 def on_event(name, actions):
     return node("cMissionOnEvent", f"AP_On{name}", {"EventString": f"AP_{name}"}, actions)
+
+
+# A pawnshop line for one of the vehicle keys: Item = "Key_sportscar" ... Price = "500000"
+VEHICLE_KEY_PRICE = re.compile(rb'(Item = "Key_(?:sportscar|commando|chopper)"\s+Price = ")\d+(")')
+
+
+SHOP_PRICE = re.compile(rb'(cMissionPawnShopAddItem \w+\s*\{\s*Item = "[^"]+"\s+Price = ")\d+(")')
 
 
 def build():
@@ -101,8 +109,17 @@ def build():
 if __name__ == "__main__":
     original = open(sys.argv[1], "rb").read()
     assert b"cMissionDefinition AP_Bridge" not in original, "the bridge mission is already in this file"
-    # The game's own missions are left exactly as they are: a save stops loading ("corrupt") when one of them
-    # is changed (seen twice with an edit to GiftsForKatie, 2026-11-15).
+    # The game's own missions are left as they are in shape: a save stops loading ("corrupt") when parts are added
+    # to or taken from one of them (seen twice with an edit to GiftsForKatie, 2026-11-15). Changing a value is safe
+    # (a pawnshop price was changed for days of testing). One value is changed: the three vehicle keys are
+    # Archipelago items, so the four pawnshops stop selling them. Price 0 is the game's own "not sold here".
+    original, taken_out = VEHICLE_KEY_PRICE.subn(rb'\g<1>0\g<2>', original)
+    assert taken_out == 12, f"expected the three vehicle keys in four pawnshops, found {taken_out} prices"
+    # With "empty_shops" as a third argument every pawnshop line gets price 0, so the four shops sell nothing
+    # (first step towards selling Archipelago items there). Still a change of values only: 177 lines, as before.
+    if len(sys.argv) > 3 and sys.argv[3] == "empty_shops":
+        original, emptied = SHOP_PRICE.subn(rb'\g<1>0\g<2>', original)
+        assert emptied == 177, f"expected 177 pawnshop lines, found {emptied}"
     text = original.rstrip(b"\r\n") + b"\r\n\r\n" + build().encode("ascii") + b"\r\n"
     open(sys.argv[2], "wb").write(text)
     print(f"wrote {sys.argv[2]}: {len(text)} bytes (was {len(original)})")

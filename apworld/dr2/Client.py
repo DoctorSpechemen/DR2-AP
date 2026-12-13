@@ -9,12 +9,22 @@ Bridges the Archipelago server and the DR2AP plugin through plain files in the g
                       Read here and sent as LocationChecks. Each multiworld has its own folder, so old runs never leak in.
   dr2_ap_deaths.txt   written by the plugin when Chuck dies; each line is sent as a DeathLink, then the file is deleted.
   dr2_ap_in.txt       the plugin's command file. A received DeathLink is written here as "deathlink <text>".
+  dr2_ap_live.txt     written by the plugin every two seconds while the game is live: Chuck's stats, for the tracker page.
+
+Saves (Saves.py): once connected, and with the game closed, the player's own save file is put away and the
+multiworld's own takes its place; when the client closes they are put back. Nothing is sent to the game before
+the multiworld's saves are in place. /saveswap shows the state and turns it on or off.
+
+The tracker page (Tracker.py) is served on this computer only; /tracker opens it in the web browser.
 
 Start it from the Archipelago Launcher ("Dead Rising 2 Client") or run it directly. Set the game folder with
 /gamedir <path> if the game is not in the default Steam folder.
 """
 import asyncio
+import collections
 import os
+import time
+import sys
 import typing
 
 import Utils
@@ -22,12 +32,17 @@ from CommonClient import CommonContext, ClientCommandProcessor, get_base_parser,
 from MultiServer import mark_raw
 from NetUtils import ClientStatus
 
-from .Data import GAME_NAME, ZOMBREX_ITEM
+from .Data import GAME_NAME, PAWNSHOP_BOXES, ZOMBREX_ITEM
+from .GameText import box_label, weapon_labels, write_texts
 from .Locations import location_name_to_id, location_table
+from .Saves import SaveSwap, game_running
+from .Tracker import FEED_LENGTH, TrackerServer, build_state, feed_item_entry, feed_text_entry, find_logo, read_live
 
 DEFAULT_GAME_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\Dead Rising 2"
 GAME_DIR_HELP = ("Game folder not found. Type /gamedir followed by the Dead Rising 2 folder (the one with deadrising2.exe "
                  "and DR2AP.asi), for example: /gamedir D:\\SteamLibrary\\steamapps\\common\\Dead Rising 2")
+
+SAVE_SWAP_WORKS_HERE = sys.platform == "win32"   # the "is the game running" check is Windows only
 
 ITEMS_FILE = "dr2_ap_items.txt"
 IN_FILE = "dr2_ap_in.txt"
@@ -36,7 +51,8 @@ OUTBOX_FILE = "dr2_ap_outbox.txt"
 SEEDS_DIR = "dr2_ap_seeds"
 
 TALLY_LABELS = [("case", "Cases"), ("psychopath", "Psychopaths"), ("survivor", "Survivors"), ("gift", "Katey's Gifts"),
-                ("poster", "Movie Posters"), ("kills", "Kill Milestones"), ("level", "Levels"), ("zombrex", "Zombrex")]
+                ("poster", "Movie Posters"), ("kills", "Kill Milestones"), ("level", "Levels"), ("zombrex", "Zombrex"),
+                ("spray", "Zombrex Posters"), ("box", "Gift Baskets")]
 LOCATION_CATEGORY = {data.code: data.category for data in location_table.values()}
 GOAL_LINES = {0: ("GOAL: The Facts", "GOAL: Overtime"), 1: ("GOAL: Overtime",)}   # Overtime can only follow The Facts
 
@@ -52,6 +68,37 @@ def clean_seed(seed: object) -> str:
 
 
 class DR2CommandProcessor(ClientCommandProcessor):
+    def _cmd_deathlink(self, switch: str = "") -> bool:
+        """Turn DeathLink on or off for this client, whatever the YAML says: /deathlink [on|off] (no word: toggle).
+        Off means Chuck's deaths are not sent and other players' deaths do not reach him. Lasts until the client
+        is closed."""
+        ctx = self.ctx
+        if switch.lower() in ("on", "off"):
+            wanted = switch.lower() == "on"
+        else:
+            wanted = "DeathLink" not in ctx.tags
+        ctx.death_link_choice = wanted
+        if ctx.server:
+            asyncio.create_task(ctx.update_death_link(wanted))
+        logger.info(f"DeathLink is now {'on' if wanted else 'off'} for this client"
+                    + ("." if ctx.server else " (it takes effect when you connect)."))
+        return True
+
+    def _cmd_saveswap(self, switch: str = "") -> bool:
+        """Show the save swap, or turn it on or off: /saveswap [on|off]"""
+        ctx = self.ctx
+        if switch.lower() in ("on", "off"):
+            ctx.save_swap = switch.lower() == "on"
+            Utils.persistent_store("client", "dr2_save_swap", ctx.save_swap)
+            if not ctx.save_swap:
+                ctx.saves().swap_out()
+        saves = ctx.saves()
+        active = saves.active()
+        logger.info(f"Save swap is {'on' if ctx.save_swap else 'off'}. In the game now: "
+                    + (f"the saves of multiworld {active}" if active else "your own saves")
+                    + f". Save file: {saves.save_file if saves.save_folder else 'NOT FOUND'}. Stored in: {saves.store}")
+        return True
+
     @mark_raw
     def _cmd_gamedir(self, path: str = "") -> bool:
         """Show or set the game folder (the one with deadrising2.exe): /gamedir <path>"""
@@ -104,6 +151,17 @@ class DR2CommandProcessor(ClientCommandProcessor):
             logger.info(f"{loc} will be sent once you connect and the game is running.")
         return True
 
+    def _cmd_tracker(self) -> bool:
+        """Open the tracker page (map, items, stats and the checks left in each area) in your web browser."""
+        tracker = self.ctx.tracker
+        if not tracker.port:
+            logger.warning("The tracker page could not be started on this computer.")
+            return False
+        import webbrowser
+        webbrowser.open(tracker.url)
+        logger.info(f"Tracker: {tracker.url}")
+        return True
+
     def _cmd_resync(self) -> bool:
         """Send every check the game has found again. Safe to use any time."""
         self.ctx.sent_lines = 0
@@ -135,9 +193,53 @@ class DR2Context(CommonContext):
         self.last_items_text = ""
         self.wrote_once = False
         self.dr2_seed_name: typing.Optional[str] = None
+        self.tracker = TrackerServer()
+        self.death_link_choice: typing.Optional[bool] = None   # set by /deathlink; None = what the YAML says
+        self.feed: typing.Deque[dict] = collections.deque(maxlen=FEED_LENGTH)   # the tracker's activity box
+        self.box_labels: typing.Dict[int, str] = {}      # gift box index -> what is inside, from the server
+        self.box_labels_written: typing.Optional[typing.Dict[int, str]] = None
+        self.box_labels_said = False
+        self.save_swap: bool = bool(Utils.persistent_load().get("client", {}).get("dr2_save_swap", True))
+        self.saves_said: typing.Tuple[str, float] = ("", 0.0)
 
     def path(self, name: str) -> str:
         return os.path.join(self.game_dir, name)
+
+    # ------------------------------------------------------------------ saves
+
+    def saves_log(self, text: str) -> None:
+        """Say it once, and again only after half a minute: the swap is tried every second while it waits."""
+        import time
+        said, when = self.saves_said
+        if text != said or time.time() - when > 30:
+            self.saves_said = (text, time.time())
+            logger.info(text)
+
+    def saves(self) -> SaveSwap:
+        """The save mover for the current game folder (kept, so the save folder is only looked up once)."""
+        kept = getattr(self, "_saves", None)
+        if kept is None or kept[0] != self.game_dir or not kept[1].save_folder:
+            kept = (self.game_dir, SaveSwap(self.game_dir, log=self.saves_log))
+            self._saves = kept
+        return kept[1]
+
+    def saves_key(self) -> str:
+        return f"{clean_seed(self.room_seed)}_{self.slot}"
+
+    def saves_ready(self) -> bool:
+        """True when the game may be given this multiworld's items: its saves are in place, or the swap is off."""
+        if not self.save_swap:
+            return True
+        if not SAVE_SWAP_WORKS_HERE:
+            self.saves_log("Save swap only works on Windows: your saves are NOT kept apart. Use a new save for every multiworld.")
+            return True
+        saves = self.saves()
+        if not saves.save_folder:
+            # Never lock a player out of their game over this: play goes on, with a plain warning.
+            self.saves_log("The game's save folder was not found, so saves are NOT kept apart for this multiworld. "
+                           "Use a new save for it. (Start the game once so the folder exists, then restart the client.)")
+            return True
+        return saves.swap_in(self.saves_key())
 
     def seed_path(self, name: str) -> str:
         return os.path.join(self.game_dir, SEEDS_DIR, clean_seed(self.room_seed), name)
@@ -151,18 +253,80 @@ class DR2Context(CommonContext):
     def on_package(self, cmd: str, args: dict):
         if cmd == "RoomInfo":
             self.dr2_seed_name = args.get("seed_name")
+        if cmd == "LocationInfo":
+            self.note_box_contents(args.get("locations", []))
         if cmd == "Connected":
             self.slot_data = args.get("slot_data", {}) or {}
+            self.box_labels, self.box_labels_said = {}, False
+            asyncio.create_task(self.scout_boxes())
             self.sent_lines = 0
             self.goal_sent = False
             self.goal_lines_seen = set()
             self.last_items_text = ""
-            asyncio.create_task(self.update_death_link(bool(self.slot_data.get("death_link", False))))
+            wanted = self.death_link_choice if self.death_link_choice is not None else bool(self.slot_data.get("death_link", False))
+            asyncio.create_task(self.update_death_link(wanted))
             logger.info(f"Connected. Game folder: {self.game_dir}")
+            if self.tracker.port:
+                logger.info("Type /tracker to open the tracker page.")
             if not self.room_seed:
                 logger.error("The server did not report a seed name, so the game cannot be linked. Please report this.")
             elif not game_folder_ok(self.game_dir):
                 logger.warning(GAME_DIR_HELP)
+
+    # ------------------------------------------------------------------ gift box labels
+
+    BOX_LOCATIONS = {location_name_to_id[name]: index for index, (_z, name, _p, _i, _c) in enumerate(PAWNSHOP_BOXES)
+                     if name in location_name_to_id}
+
+    async def scout_boxes(self) -> None:
+        """Asks the server what each of this world's gift boxes holds (quietly: no hints are made). With gift
+        boxes off, the boxes are labelled with the weapon they still hold instead."""
+        await asyncio.sleep(0)   # let the Connected handling finish first, so the location lists are filled
+        if not self.slot_data.get("pawnshop_gift_boxes", 0):
+            try:
+                self.box_labels = weapon_labels(self.game_dir)
+            except OSError:
+                self.box_labels = {}
+            return
+        wanted = [code for code in self.BOX_LOCATIONS if code in self.server_locations]
+        if wanted:
+            await self.send_msgs([{"cmd": "LocationScouts", "locations": wanted, "create_as_hint": 0}])
+
+    def note_box_contents(self, items: typing.List[typing.Any]) -> None:
+        for item in items:
+            index = self.BOX_LOCATIONS.get(getattr(item, "location", None))
+            if index is None:
+                continue
+            try:
+                name = self.item_names.lookup_in_slot(item.item, item.player)
+            except Exception:
+                name = "Archipelago item"
+            self.box_labels[index] = box_label(name, self.player_names.get(item.player, "Someone"), item.player == self.slot)
+
+    def update_box_labels(self, reset: bool = False) -> None:
+        """Writes the gift box labels into the game's text, which the game only reads when it starts: so only
+        while it is closed. `reset` puts the plain "Archipelago Gift Basket" back (when the client closes)."""
+        labels = {} if reset else dict(self.box_labels)
+        if not SAVE_SWAP_WORKS_HERE or labels == self.box_labels_written or not os.path.isdir(self.game_dir):
+            return
+        if not reset and not labels:
+            return
+        if game_running():
+            if not self.box_labels_said and not reset:
+                self.box_labels_said = True
+                logger.info("Gift basket labels are ready; they show from the next time the game starts.")
+            return
+        try:
+            write_texts(self.game_dir, labels)
+        except (OSError, ValueError) as e:
+            if not self.box_labels_said:
+                self.box_labels_said = True
+                logger.warning(f"The gift box labels could not be written ({e}); the baskets keep their plain name.")
+            self.box_labels_written = labels   # do not try again every second
+            return
+        self.box_labels_written = labels
+        if labels:
+            logger.info("Gift basket labels written: the pawnshop baskets show what is inside.")
 
     # ------------------------------------------------------------------ game commands and "found" pop-ups
 
@@ -174,8 +338,41 @@ class DR2Context(CommonContext):
         except OSError as e:
             logger.error(f"Could not pass a message to the game: {e}")
 
+    def feed_note(self, args: dict) -> None:
+        """Keeps what the server says for the tracker's activity box. Never lets a bad message stop the client."""
+        try:
+            kind = args.get("type")
+            now = time.time()
+            if kind in ("ItemSend", "ItemCheat") and args.get("item") is not None:
+                item = args["item"]
+                receiving = args.get("receiving", self.slot)
+                finder = item.player
+                name = self.item_names.lookup_in_slot(item.item, receiving)
+                location = self.location_names.lookup_in_slot(item.location, finder) if item.location > 0 else "Server"
+                self.feed.append(feed_item_entry(self.player_names.get(finder, "?"), self.player_names.get(receiving, "?"),
+                                                 name, location, int(item.flags), finder == self.slot,
+                                                 receiving == self.slot, now))
+            elif kind == "Hint" and args.get("item") is not None:
+                item = args["item"]
+                receiving = args.get("receiving", self.slot)
+                name = self.item_names.lookup_in_slot(item.item, receiving)
+                location = self.location_names.lookup_in_slot(item.location, item.player)
+                text = (f"{self.player_names.get(receiving, '?')}'s {name} is at {location} "
+                        f"in {self.player_names.get(item.player, '?')}'s world" + (" (found)" if args.get("found") else ""))
+                self.feed.append(feed_text_entry("hint", text, now, mine=self.slot in (receiving, item.player)))
+            elif kind in ("Chat", "ServerChat"):
+                who = self.player_names.get(args.get("slot"), "Server") if kind == "Chat" else "Server"
+                self.feed.append(feed_text_entry("chat", f"{who}: {args.get('message', '')}", now,
+                                                 mine=args.get("slot") == self.slot))
+            elif kind in ("Join", "Part", "Goal", "Release", "Collect", "Countdown"):
+                text = "".join(str(part.get("text", "")) for part in args.get("data", []) if isinstance(part, dict))
+                self.feed.append(feed_text_entry("server", text, now, mine=args.get("slot") == self.slot))
+        except Exception as e:   # the activity box is a nicety: a message it does not understand is skipped
+            logger.debug(f"Activity box skipped a message: {e}")
+
     def on_print_json(self, args: dict) -> None:
         super().on_print_json(args)
+        self.feed_note(args)
         if args.get("type") != "ItemSend" or self.slot is None:
             return
         item = args.get("item")
@@ -191,15 +388,26 @@ class DR2Context(CommonContext):
 
     def on_deathlink(self, data: typing.Dict[str, typing.Any]) -> None:
         super().on_deathlink(data)
+        self.feed.append(feed_text_entry("deathlink", data.get("cause") or f"{data.get('source', 'Someone')} died.", time.time()))
         self.game_command("deathlink " + (data.get("cause") or f"{data.get('source', 'Someone')} died."))
 
     def leave_game_folder(self) -> None:
-        """On exit: remove the items file, so the plugin stops acting and a normal game is left alone."""
+        """On exit: remove the items file, so the plugin stops acting and a normal game is left alone, and put the
+        player's own saves back (if the game still runs they go back the next time the client starts)."""
         for name in (ITEMS_FILE,):
             try:
                 os.remove(self.path(name))
             except OSError:
                 pass
+        try:
+            self.update_box_labels(reset=True)
+        except Exception as e:
+            logger.error(f"Gift basket labels could not be reset: {e}")
+        try:
+            if SAVE_SWAP_WORKS_HERE and os.path.isdir(self.game_dir):
+                self.saves().swap_out()
+        except OSError as e:
+            logger.error(f"Saves could not be swapped back: {e}")
 
     # ------------------------------------------------------------------ file bridge
 
@@ -220,6 +428,8 @@ class DR2Context(CommonContext):
             f"option goal {'overtime' if data.get('goal', 0) == 1 else 'the_facts'}",
             f"option timer_mode {data.get('timer_mode', 'vanilla')}",
             f"option case_gates {on_off('case_gate_items', False)}",
+            f"option second_clock {on_off('second_clock', True)}",
+            f"option cases_never_expire {on_off('cases_never_expire', True)}",
             f"option survivors_never_expire {on_off('survivors_never_expire', True)}",
             f"option psychopaths {on_off('include_psychopaths', True)}",
             f"option survivors {on_off('include_survivors', True)}",
@@ -228,6 +438,11 @@ class DR2Context(CommonContext):
             f"option kill_milestones {data.get('kill_milestones', 10)}",
             f"option level_checks {data.get('level_checks', 20)}",
             f"option zombrex_checks {data.get('zombrex_checks', 4)}",
+            f"option spray_checks {data.get('zombrex_poster_checks', 0)}",
+            f"option gift_boxes {data.get('pawnshop_gift_boxes', 0)}",
+            f"option level_up_stats {on_off('level_up_stats', False)}",
+            f"option combo_cards_as_items {on_off('combo_cards_as_items', False)}",
+            f"option moves_as_items {on_off('moves_as_items', False)}",
         ]
 
     def write_items(self) -> None:
@@ -265,6 +480,16 @@ class DR2Context(CommonContext):
         lines.append(f"tally Zombrex received|{names.count(ZOMBREX_ITEM)}|{max(names.count(ZOMBREX_ITEM), 4)}")
         return lines
 
+    def update_tracker(self) -> None:
+        """Hands the tracker page its data for this second."""
+        linked = self.server is not None and self.slot is not None
+        names = [self.item_names.lookup_in_game(item.item) for item in self.items_received] if linked else []
+        self.tracker.logo_path = find_logo(self.game_dir)
+        self.tracker.set_state(build_state(
+            set(self.checked_locations) if linked else set(), set(self.missing_locations) if linked else set(), names,
+            self.slot_data if linked else {}, (self.player_names.get(self.slot) or self.auth or "") if linked else "",
+            read_live(self.game_dir), self.feed if linked else ()))
+
     async def read_outbox(self) -> None:
         try:
             with open(self.seed_path(OUTBOX_FILE), encoding="utf-8") as f:
@@ -281,6 +506,8 @@ class DR2Context(CommonContext):
                 self.goal_lines_seen.add(line)
                 continue
             loc = location_name_to_id.get(line)
+            if loc is None and "Gift Box " in line:   # a plugin built before the baskets were renamed (2026-11-24)
+                loc = location_name_to_id.get(line.replace("Gift Box ", "Gift Basket "))
             if loc is None:
                 logger.info(f"Game reported '{line}', which is not a location (ignored).")
             elif loc in self.missing_locations:
@@ -318,7 +545,7 @@ class DR2Context(CommonContext):
 async def game_loop(ctx: DR2Context) -> None:
     while not ctx.exit_event.is_set():
         try:
-            if ctx.server and ctx.slot is not None and ctx.room_seed and os.path.isdir(ctx.game_dir):
+            if ctx.server and ctx.slot is not None and ctx.room_seed and os.path.isdir(ctx.game_dir) and ctx.saves_ready():
                 ctx.write_items()
                 try:   # keep the items file fresh: the plugin only acts while a client is alive
                     os.utime(ctx.path(ITEMS_FILE))
@@ -326,6 +553,9 @@ async def game_loop(ctx: DR2Context) -> None:
                     pass
                 await ctx.read_outbox()
                 await ctx.send_deaths()
+            if ctx.server and ctx.slot is not None:
+                ctx.update_box_labels()
+            ctx.update_tracker()
         except Exception as e:  # keep the bridge alive whatever happens
             logger.exception(f"Bridge error: {e}")
         await asyncio.sleep(1.0)
@@ -336,17 +566,24 @@ def launch(*args: str) -> None:
         ctx = DR2Context(args.connect, args.password)
         ctx.server_task = asyncio.create_task(server_loop(ctx), name="server loop")
         loop = asyncio.create_task(game_loop(ctx), name="DR2 game loop")
+        ctx.tracker.start()
+        try:   # a client that was closed while the game still ran left a multiworld's saves in the game
+            if SAVE_SWAP_WORKS_HERE and os.path.isdir(ctx.game_dir) and ctx.saves().active() is not None:
+                ctx.saves().swap_out()
+        except OSError as e:
+            logger.error(f"Saves could not be swapped back: {e}")
         if gui_enabled:
             ctx.run_gui()
         ctx.run_cli()
         await ctx.exit_event.wait()
         loop.cancel()
+        ctx.tracker.stop()
         ctx.leave_game_folder()
         await ctx.shutdown()
 
     import colorama
 
-    parser = get_base_parser(description="Dead Rising 2 Archipelago client (test build).")
+    parser = get_base_parser(description="Dead Rising 2 Archipelago client.")
     parsed = parser.parse_args(args)
     colorama.just_fix_windows_console()
     asyncio.run(main(parsed))

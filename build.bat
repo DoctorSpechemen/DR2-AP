@@ -21,6 +21,16 @@ if errorlevel 1 (
   goto :fail
 )
 
+rem The build folder remembers where this folder was. If the folder has been moved since the last build,
+rem CMake refuses to use it, so it is thrown away here and made again (a full rebuild, a minute or two).
+if exist "build\CMakeCache.txt" (
+  findstr /I /L /C:"%CD:\=/%" "build\CMakeCache.txt" >nul 2>nul
+  if errorlevel 1 (
+    echo This folder has moved since the last build. Starting the build folder afresh.
+    rmdir /s /q build
+  )
+)
+
 echo === Configuring ===
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
 if errorlevel 1 goto :fail
