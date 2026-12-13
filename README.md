@@ -14,9 +14,8 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 > **This project is made with heavy use of AI.** It was built by DoctorSpechemen working with Claude, an AI model
 > made by Anthropic.
 >
-> - **Overall project: about 75% AI, 25% human.** The idea, the design decisions and all in-game testing are the
->   human's.
-> - **Code: about 90% AI, 10% human.** The code, tools and tests were written by the AI.
+> - About 75% AI, 25% human.** The idea, the design decisions and all in-game testing
+
 
 ## Install
 
