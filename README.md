@@ -20,20 +20,18 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 
 ## Install
 
-**You need:** Dead Rising 2 on Steam, [Archipelago 0.6.8](https://github.com/ArchipelagoMW/Archipelago/releases),
-and [Python 3](https://www.python.org).
+**You need:** Dead Rising 2 on Steam and [Archipelago 0.6.8](https://github.com/ArchipelagoMW/Archipelago/releases).
 
 1. **Turn off Steam Cloud** for Dead Rising 2 (right-click the game in Steam, Properties, General).
-2. Install [ClownDR2Fix](https://github.com/Clownacy/ClownDR2Fix) into your Dead Rising 2 folder.
-3. Download the zip from [Releases](../../releases). Copy everything in its `game` folder into your Dead Rising 2
-   folder.
-4. Run `tools\patch_game.bat` once.
-5. Double-click `archipelago\dr2.apworld` to install it.
+2. Download the zip from [Releases](../../releases) and copy everything in its `game` folder into your Dead Rising 2
+   folder. ([ClownDR2Fix](https://github.com/Clownacy/ClownDR2Fix) is included.)
+3. Double-click `dr2.apworld` to install it.
 
 ## Play
 
-1. Edit `archipelago\DeadRising2.yaml` (at least your name), then generate and host as usual.
-2. **With the game closed**, open **Dead Rising 2 Client** from the Archipelago Launcher and connect.
+1. Edit `Dead Rising 2.yaml` (at least your name), then generate and host as usual.
+2. **With the game closed**, open **Dead Rising 2 Client** from the Archipelago Launcher and connect. The first
+   time, it sets the game up for you in a second or two.
 3. Start the game and choose **New Game**.
 4. When you're done, **close the game first, then the client.**
 
@@ -43,6 +41,20 @@ and [Python 3](https://www.python.org).
 > - Your own saves come back when you close the client. If you closed the client while the game was still open,
 >   just open the client again with the game closed.
 > - Backups are kept in `dr2_ap_saves\backups` in the game folder.
+
+## Case gates and timers
+
+Dead Rising 2 runs on a 72-hour clock. This mod changes how it works so nothing important can run out on you:
+
+- **Case gates:** six **Progressive Case Gate** items are hidden somewhere in the multiworld. Each one you receive
+  opens the next case (the first opens Case 2, the next Case 3, and so on up to Case 7). They can be in your world
+  or anyone else's.
+- **The clock waits for you:** just before a case you haven't opened yet, the clock stops. It starts again the
+  moment the next gate arrives. Until then, survivor and psychopath missions from that stretch of time keep coming
+  up, so there's still something to do.
+- **No timers run out:** cases, survivors and psychopaths keep a full timer until you finish them. Survivors can
+  still die, so keep them safe. New missions show up as you finish the ones you have.
+- **Katey still needs Zombrex** every morning between 7:00 and 8:00 AM, as in the normal game.
 
 ## What's randomized
 
@@ -56,7 +68,8 @@ and [Python 3](https://www.python.org).
 
 More help, client commands and known issues: [setup guide](apworld/dr2/docs/setup_en.md).
 
-To uninstall, run `tools\restore_game.bat` and delete `DR2AP.asi`, `DR2AP_core.dll` and `dr2_ap_chime.wav`.
+To uninstall, type `/unpatch` in the client with the game closed, then delete the files you copied from the `game`
+folder.
 
 ## Credits
 
