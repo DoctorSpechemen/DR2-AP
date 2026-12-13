@@ -1183,7 +1183,7 @@ static bool ApIsPawnshopSpot(float x, float y, float z) {
     return false;
 }
 
-// Pawnshop gift boxes. The shops' shelves hold gift boxes (apworld/dr2/Patch.py), every one at a price of its
+// Pawnshop gift boxes. The shops' shelves hold gift boxes (tools/build_ap_shops.py), every one at a price of its
 // own, so the money that leaves Chuck's wallet while he stands in a pawnshop tells which box he bought. The
 // game's discounts are allowed for: 10% and 20% off, and 10% twice. Returns the box's index, or -1.
 static int g_ap_option_boxes = 0;

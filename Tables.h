@@ -150,7 +150,7 @@ static const ApSurvivor kApSurvivors[] = {
     { "srv_matt", "Rescue Johnny Kilpatrick" },
 };
 
-// Counters in the mod's mission that go off when a poster is examined (apworld/dr2/BridgeMission.py).
+// Counters in the mod's mission that go off when a poster is examined (tools/build_ap_mission.py).
 struct ApCounterCheck { const char* counter; const char* location; };
 static const ApCounterCheck kApCounterChecks[] = {
     { "AP_Poster_Paddlesaw", "Movie Poster: Paddlesaw" },
