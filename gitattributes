@@ -1,0 +1,7 @@
+# Tell GitHub what these files really are, for the language bar
+*.inc linguist-language=C++
+*.h   linguist-language=C++
+
+# Generated data, not code: left out of the language bar
+ApLogo.h linguist-generated=true
+Tables.h linguist-generated=true
