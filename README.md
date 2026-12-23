@@ -11,10 +11,10 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 > [!IMPORTANT]
 > **AI DISCLOSURE**
 >
-> **This project is made with heavy use of AI.** It was built by DoctorSpechemen working with Claude, an AI model
+> **This project is made with heavy use of AI.** It was built by me working with Claude, an AI model
 > made by Anthropic.
 >
-> - **About 75% AI, 25% human.** The idea, the design decisions and all in-game testing are the human's.
+> - **About 75% AI, 25% human.** The idea, the design decisions and all in-game testing are me.
 
 ## Install
 
