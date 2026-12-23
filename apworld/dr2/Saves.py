@@ -17,6 +17,7 @@ compares the file when the game starts and stops. A file that is put in place ge
 "changed" time, so Steam sees it as the newer one and does not fetch the old one back from the cloud. Steam may
 still ask which to keep ("Cloud conflict"): the local file is always the right answer.
 """
+import filecmp
 import json
 import os
 import shutil
@@ -35,16 +36,29 @@ KEPT_BACKUPS = 20
 EXE_NAME = "deadrising2.exe"
 
 
+_seen_running = -100.0   # when the game was last seen running (time.monotonic)
+_seen_closed = -100.0    # ... and seen closed
+
+
 def game_running() -> bool:
     """Whether the game is running (Windows only; elsewhere the answer is "unknown", which counts as running)."""
     if sys.platform != "win32":
         return True
+    global _seen_running, _seen_closed
+    if time.monotonic() - _seen_running < 5:   # asked every second in places; "running" is good for a few seconds
+        return True
+    if time.monotonic() - _seen_closed < 2:     # and "closed" for a moment (a release can send dozens of messages)
+        return False
     try:
         out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {EXE_NAME}", "/FO", "CSV", "/NH"], capture_output=True,
                              text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
     except (OSError, subprocess.SubprocessError):
         return True
-    return EXE_NAME in out.lower()
+    if EXE_NAME in out.lower():
+        _seen_running = time.monotonic()
+        return True
+    _seen_closed = time.monotonic()
+    return False
 
 
 def steam_roots(game_dir: str) -> typing.List[str]:
@@ -61,8 +75,25 @@ def steam_roots(game_dir: str) -> typing.List[str]:
     return roots
 
 
-def find_save_folder(game_dir: str, roots: typing.Optional[typing.List[str]] = None) -> typing.Optional[str]:
-    """The folder the game's save file lives in, or None. With several Steam accounts, the one used last."""
+def active_steam_account() -> typing.Optional[str]:
+    """The Steam account logged in right now (its userdata folder name), or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
+            user = int(winreg.QueryValueEx(key, "ActiveUser")[0])
+    except (OSError, ValueError):
+        return None
+    return str(user) if user else None
+
+
+def find_save_folder(game_dir: str, roots: typing.Optional[typing.List[str]] = None,
+                     active: typing.Optional[str] = "?") -> typing.Optional[str]:
+    """The folder the game's save file lives in, or None. With several Steam accounts: the one logged in, else the
+    one used last."""
+    if active == "?":
+        active = active_steam_account()
     found: typing.List[typing.Tuple[float, str]] = []
     for root in (roots if roots is not None else steam_roots(game_dir)):
         userdata = os.path.join(root, "userdata")
@@ -75,6 +106,8 @@ def find_save_folder(game_dir: str, roots: typing.Optional[typing.List[str]] = N
             remote = os.path.join(app, "remote")
             save = os.path.join(remote, SAVE_NAME)
             used = os.path.getmtime(save) if os.path.isfile(save) else os.path.getmtime(app)
+            if active is not None and account == active:
+                return remote
             found.append((used, remote))
     return max(found)[1] if found else None
 
@@ -112,6 +145,9 @@ class SaveSwap:
             return
         folder = os.path.join(self.store, BACKUPS_DIR)
         os.makedirs(folder, exist_ok=True)
+        for name in os.listdir(folder):   # the very same file is kept once
+            if filecmp.cmp(path, os.path.join(folder, name), shallow=False):
+                return
         shutil.copy2(path, os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}-{label}.DR2S"))
         kept = sorted(os.listdir(folder))
         for name in kept[:-KEPT_BACKUPS]:
@@ -126,6 +162,7 @@ class SaveSwap:
         self._backup(self.save_file, label)
         target = os.path.join(folder, SAVE_NAME)
         if os.path.isfile(target):
+            self._backup(target, label + "-replaced")   # never dropped without a copy
             os.remove(target)
         shutil.move(self.save_file, target)
 
@@ -163,8 +200,9 @@ class SaveSwap:
         self._put_away(OWN_DIR, "own")
         # The note is written before the multiworld's file goes in: if anything stops here, the next start puts the
         # player's own saves back instead of taking a multiworld's file for theirs.
-        with open(self.note_file, "w", encoding="utf-8") as f:
+        with open(self.note_file + ".tmp", "w", encoding="utf-8") as f:
             json.dump({"key": key, "since": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+        os.replace(self.note_file + ".tmp", self.note_file)   # whole or not at all
         had = self._put_in_place(key)
         self.log("Saves swapped: your own saves are put away, and " +
                  ("this multiworld's saves are in the game." if had else "this multiworld starts with no saves (start a New Game)."))

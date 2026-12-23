@@ -60,6 +60,9 @@ CASE_START_TIMES = {2: 70200, 3: 122400, 4: 169200, 5: 241200, 6: 291600}
 
 THE_FACTS = "The Facts"          # text id 81569; a location when the goal is Overtime, the goal itself otherwise
 THE_FACTS_ID = 81569
+# The checks that end Case 7. Katey stops taking gifts there (the game's GiftsForKatie mission runs out as Case 7's
+# time does), so nothing a run needs is ever placed on them: a gift never has to wait for what they give.
+LAST_CHECKS = ("Case 7-3: What Lies Beneath", THE_FACTS)
 OVERTIME_ID = 81570
 LAST_CASE = 7
 
@@ -203,14 +206,18 @@ def survivor_location(full_name: str) -> str:
 
 
 # ------------------------------------------------------------------ counted checks
-KILL_MILESTONES = [50, 100, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000]
-DEFAULT_KILL_MILESTONES = 8
-MAX_KILL_CHECKS = 8                # the option stops at 2,000 kills; the higher ones keep their ids but are never used
+# The first six are the checks. The rest only keep their location ids (1.0 used eight of them), and are never used.
+KILL_MILESTONES = [50, 100, 200, 400, 500, 666, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000]
+DEFAULT_KILL_MILESTONES = 6
+EARLY_LEVELS = 14                  # level checks up to here may hold an area key; higher ones never do
+FIRST_LEVELS = 5                   # levels up to here come before Case 1, so Case 1's keys can wait on them
+MAX_KILL_CHECKS = 6                # the option stops at 666 kills
 MAX_LEVEL = 50                    # "Reach Level 2" .. "Reach Level 50"
 DEFAULT_LEVEL_CHECKS = 20         # levels 2 to 21
 MAX_LEVEL_CHECKS = MAX_LEVEL - 1  # every level-up the game has (levels 2 to 50)
 MAX_ZOMBREX_CHECKS = 8            # "Zombrex Found 1" .. : Zombrex picked up in the world or handed over by the game (not bought)
 DEFAULT_ZOMBREX_CHECKS = 4
+FREE_ZOMBREX = 7                  # free doses in the game; "Zombrex Found 8" is never used (its id is kept)
 
 
 def kill_location(kills: int) -> str:
@@ -343,12 +350,15 @@ MAINTENANCE_KEY = "Maintenance Room Key"
 KEY_ITEMS = {**VEHICLE_KEYS, MAINTENANCE_KEY: 85019}
 
 NAKED_TRAP = "Naked Trap"                 # Chuck is stripped to his underwear; he can dress again straight away
-BUTTERFINGERS_TRAP = "Butterfingers Trap"  # Chuck drops what he is holding
 AMBUSH_TRAP = "Ambush Trap"               # enemies appear around Chuck: 2 mercenaries, else 3 looters, else 12 zombies,
                                           # whichever the area he is in has available at that hour
 WRONG_NUMBER_TRAP = "Wrong Number Trap"   # the phone rings: "Frank?" "No? This is Chuck." "My bad, wrong number."
-SICKNESS_TRAP = "Sickness Trap"           # Chuck is sick and stops to throw up now and then
-TRAPS = [NAKED_TRAP, BUTTERFINGERS_TRAP, AMBUSH_TRAP, WRONG_NUMBER_TRAP, SICKNESS_TRAP]
+# Item ids follow this order. None marks a trap dropped in 1.1 (Butterfingers, Sickness): its id stays empty so nothing after it moves.
+TRAP_ID_ORDER = [NAKED_TRAP, None, AMBUSH_TRAP, WRONG_NUMBER_TRAP, None]
+TRAPS = [name for name in TRAP_ID_ORDER if name]
+# Added in 1.1 (after every older item, so no item id moves): Chuck can't jump for a while.
+HEAVY_BOOTS_TRAP = "Heavy Boots Trap"
+HEAVY_BOOTS_SECONDS = 20
 
 # Id space kept free for item groups that are planned but not in the pool yet, so ids never move when they arrive.
 # Chuck's five stats as items. Each item adds one, up to the game's own limit for that stat. By default the stat
@@ -456,3 +466,226 @@ RESERVED_COMBO_CARDS = 60
 RESERVED_KEYS = 20
 RESERVED_UPGRADES = 40
 RESERVED_PAWNSHOP_LOCATIONS = 40
+
+# ------------------------------------------------------------------ added in 1.1
+
+# Collectible unlocks: with the option on, each of these categories waits for its item. Logic keeps them for after the
+# item, and the client holds a check done earlier until the item arrives.
+COLLECTIBLE_UNLOCKS = {"gift": "Katey's Gift Gate", "poster": "Movie Poster Gate", "spray": "Zombrex Poster Gate"}
+PROGRESSION_ITEMS = set(PROGRESSION_ITEMS) | set(COLLECTIBLE_UNLOCKS.values())
+
+# The Savior goal: rescue this many survivors. Survivors can die, so the default leaves plenty of room.
+# Madison Lainey is killed in the magicians' own introduction (missions.txt: she is never spawned to be rescued),
+# so her check is never made. Her entry and id stay.
+NEVER_RESCUED = {"Madison Lainey"}
+SURVIVOR_COUNT = len(SURVIVORS) - len(NEVER_RESCUED)
+DEFAULT_SAVIOR_COUNT = 40
+# A survivor can die, and some leave for good when a case begins (Lenny goes when Case 3-1 starts, and with case gates
+# that moment is not the player's to choose). Ten are left spare, so a run never hangs on every last one.
+SAVIOR_SPARE = 10
+MAX_SAVIOR_COUNT = SURVIVOR_COUNT - SAVIOR_SPARE
+# Two psychopaths can be lost for good: Ted (Fresh Meat) leaves when Case 3 starts, and Bibi's show (One Hit Wonder)
+# hangs on unnamed helper missions that end at noon on the fourth day. Neither holds an item a run needs, and the
+# Psychopath Hunter goal never counts on them.
+LOSABLE_PSYCHOPATHS = ("Fresh Meat", "One Hit Wonder")
+DEFEATED_EVENT = "Psychopath Defeated"
+MAX_HUNTER_COUNT = len(PSYCHOPATHS) - len(LOSABLE_PSYCHOPATHS)
+DEFAULT_HUNTER_COUNT = 8
+RESCUED_EVENT = "Survivor Rescued"
+
+
+def _price_variants(price: int) -> set:
+    """What the plugin accepts as this price: the price itself and the game's discounts (10%, 20%, 10% twice)."""
+    return {price, price * 9 // 10, price * 8 // 10, price * 81 // 100}
+
+
+def basket_prices(percent: int = 100) -> list:
+    """The twenty baskets' prices at `percent` of normal, in PAWNSHOP_BOXES order, rounded to $100. Every price stays
+    tellable from every other one, also after the discounts, because the plugin knows a purchase by its price."""
+    taken: set = set()
+    prices = []
+    for *_rest, base in PAWNSHOP_BOXES:
+        price = max(100, round(base * percent / 100 / 100) * 100)
+        while any(abs(v - t) <= 2 for v in _price_variants(price) for t in taken):
+            price += 100
+        prices.append(price)
+        taken |= _price_variants(price)
+    return prices
+
+
+# ---------------------------------------------------------------- area keys (1.1, an option, off by default)
+# Eight areas can be locked: every door into one is switched off until its key arrives. The doors are the game's own
+# trigger volumes (data/datafile.big, waypoint_<level>.txt: cTriggerVolume with Level = the area), switched off and on
+# by name from the bridge mission. A door's name always leads into the same area wherever it is ("Yucatan" in the Food
+# Court and in Palisades both lead into the Yucatan), and the plugin never runs an area's lock while Chuck is inside
+# it, so a name that is also an exit elsewhere ("LoadingBay") never shuts him in. Exits from rooftops are left alone.
+# Doors the story itself switches (STORY_DOORS) are locked but never switched back on by the mod: they come back when
+# their area next loads, or when the story opens them.
+# area: (key item, the game's level, the word the plugin sees in that level's file names, the doors into it)
+AREA_KEYS = {
+    "outside": ("Fortune City Key", "LEVEL_FORTUNE_EXTERIOR", "fortune",
+                ["ParadiseWalk", "ParadiseWalk1", "ParadiseWalk2", "ParadiseWalk3", "ParadiseWalk4", "ParadiseWalk5",
+                 "ParadiseWalk6", "ParadiseWalk7", "ParadiseWalk8", "ProspectPark", "ProspectPark1", "ProspectPark2",
+                 "ProspectPark3", "ProspectPark4", "SilverStrip", "SilverStrip1", "SilverStrip2", "SilverStrip3",
+                 "LoadingBay"]),
+    "south_plaza": ("South Plaza Key", "LEVEL_SOUTH_PLAZA", "south",
+                    ["SouthPlaza", "SouthPlaza1", "Hotel_Center", "Hotel_Left", "Hotel_Right"]),
+    "americana": ("Americana Casino Key", "LEVEL_AMERICANA_CASINO", "americana",
+                  ["AmericanaCasino", "AmericanaCasino1", "AmericanaCasino2", "AmericanaCasino3"]),
+    "palisades": ("Palisades Mall Key", "LEVEL_PALISADES", "palisades",
+                  ["PalisadesMall", "PalisadesMall1", "PalisadesMall2", "PalisadesTeleport"]),
+    "atlantica": ("Atlantica Casino Key", "LEVEL_ATLANTICA_CASINO", "atlantica",
+                  ["AtlanticaCasino", "AtlanticaCasino1", "AtlanticaCasino2", "AtlanticaCasino3", "AtlanticaCasino4"]),
+    "yucatan": ("Yucatan Casino Key", "LEVEL_YUCATAN_CASINO", "yucatan",
+                ["YucutanCasino", "YucutanCasino1", "YucutanCasino2", "Yucatan", "Yucatan1", "Yucatan2", "YucatanExit"]),
+    "food": ("Slot Ranch Key", "LEVEL_FOOD_BARN", "slot_ranch",
+             ["SlotRanch", "SlotRanch1", "SlotRanch2", "SlotRanch3", "FoodCourt", "FoodCourt1", "FoodCourt2"]),
+    "underground": ("Underground Key", "LEVEL_UNDERGROUND", "underground",
+                    ["UndergroundLadder", "UndergroundAccess", "Underground"]),
+}
+# The story switches these itself (missions.txt: cMissionDisable/Enable/HideTriggerVolume).
+STORY_DOORS = {"LoadingBay", "SouthPlaza", "SouthPlaza1", "Hotel_Center", "Hotel_Left", "Hotel_Right",
+               "AmericanaCasino", "AmericanaCasino1", "PalisadesTeleport", "Underground"}
+AREA_KEY_NAMES = [key for key, _level, _word, _doors in AREA_KEYS.values()]
+# How the areas join (the doors in the waypoint files, both ways). Areas without a key are never locked.
+# Only the ways that are open from the start of the game: the story keeps the Arena's doors to the Americana and to
+# South Plaza hidden until Case 1-3 (Case1-3AmericanaGate, Case1-3SouthPlaza), and the Underground's doors to the
+# streets and the Yucatan need its own access key, handed over after Case 2. Once those open, the streets reach the
+# same places anyway. The Underground counts as reached from Royal Flush; nothing is reached through it.
+AREA_LINKS = [
+    ("safe_house", "royal_flush"), ("royal_flush", "americana"), ("royal_flush", "outside"), ("royal_flush", "food"),
+    ("royal_flush", "underground"), ("americana", "outside"), ("arena", "outside"),
+    ("south_plaza", "outside"), ("atlantica", "outside"), ("atlantica", "palisades"),
+    ("yucatan", "outside"), ("yucatan", "food"), ("yucatan", "palisades"),
+    ("food", "outside"), ("palisades", "lab"),
+]
+AREAS = sorted({area for link in AREA_LINKS for area in link})
+# Tracker zones to areas (the three outdoor zones are one level; the hotel is South Plaza's roof).
+ZONE_AREAS = {"fortune_park": "outside", "silver_strip": "outside", "platinum_strip": "outside", "hotel": "south_plaza",
+              "slot_ranch": "food", "food_court": "food", "safe_house": "safe_house", "royal_flush": "royal_flush",
+              "americana": "americana", "arena": "arena", "south_plaza": "south_plaza", "atlantica": "atlantica",
+              "palisades": "palisades", "yucatan": "yucatan", "underground": "underground"}
+# Checks whose own mission reaches past their zone (missions.txt): every area each needs. The Paynes' feud: Camille
+# is found in Atlantica and Lillian on the hotel roof. Lenny is found in the Yucatan, Vikki in Americana.
+LOCATION_AREAS = {"Rescue Camille Payne": ["south_plaza", "atlantica"], "Rescue Lillian Payne": ["south_plaza", "atlantica"],
+                  "Rescue Lenny Mooney": ["yucatan"], "Rescue Vikki Taylor": ["americana"]}
+# The areas each case's own missions use (missions.txt, rooftops counted as the area they are reached from). A case
+# waits, like for its gate, until it can reach all of them, so its clock never runs while one is locked. Case 1 too:
+# its clock waits at 7:00 on the first day. Case 7 includes The Facts (Yucatan's roof).
+CASE_AREAS = {
+    # Case 1: until Case 1-3 the Arena's doors to Americana and to South Plaza stay hidden (Case1-3AmericanaGate,
+    # Case1-3SouthPlaza), so Case 1-2 reaches South Plaza from the street.
+    1: ["south_plaza", "americana", "arena", "outside"],
+    2: ["palisades", "underground"],
+    3: ["americana", "outside", "food", "yucatan"],
+    4: ["yucatan"],
+    5: ["outside", "south_plaza"],
+    6: ["outside", "underground"],
+    7: ["palisades", "south_plaza", "underground", "lab", "outside", "yucatan"],
+}
+CASE_1_START = 25200
+# The clock waits for the story. Every case's own missions end at a fixed time on the game's clock, and so do the
+# helper missions its set pieces hang on (the drills of Case 3-2, the fights of Case 2-2, TK's dose...), named or
+# not (missions.txt: StartTime + Duration). So "cases never run out" works by the clock itself: it stops just before
+# the end of the earliest of these not yet finished, the way it stops at a case's gate, and nothing of that case can
+# time out. Katey's first dose is in the list too (with area keys the clock only starts for it once Case 1's keys are
+# in). The Facts ends with its escape (TheFactsEscape, 30 seconds before the mission's own end).
+# (the game's mission, the case its stretch of the clock belongs to, when it ends, what the player is told to do)
+CASE_ENDS = [
+    ("Zombrex1GiveZombrex", 1, 28800, "give Katey her Zombrex"),
+    ("Case1-1", 1, 32400, "finish Case 1-1"), ("Case1-2", 1, 61200, "finish Case 1-2"), ("Case1-3", 1, 61200, "finish Case 1-3"),
+    ("Case1-4", 1, 61200, "finish Case 1-4"), ("Case2-1", 2, 73800, "finish Case 2-1"), ("Case2-2", 2, 106200, "finish Case 2-2"),
+    ("Case3-1", 3, 126000, "finish Case 3-1"), ("Case3-2", 3, 162000, "finish Case 3-2"), ("Case4-1", 4, 183600, "finish Case 4-1"),
+    ("Case5-1", 5, 244800, "finish Case 5-1"), ("Case5-2", 5, 273600, "finish Case 5-2"), ("Case6-1", 6, 295200, "finish Case 6-1"),
+    ("Case6-2", 6, 320400, "finish Case 6-2"), ("Case6-3", 6, 320400, "finish Case 6-3"), ("Case6-4", 6, 320400, "finish Case 6-4"),
+    ("Case7-1", 7, 345601, "finish Case 7-1"), ("Case7-2", 7, 345601, "finish Case 7-2"), ("Case7-3", 7, 345601, "finish Case 7-3"),
+    ("TheFacts", 7, 370772, "finish The Facts"), ("Overtime", 7, 388806, "finish Overtime"),
+]
+# The keys Case 1 needs, placed early in the player's own world so a run never starts by waiting on someone else.
+EARLY_AREA_KEYS = ["South Plaza Key", "Americana Casino Key", "Fortune City Key"]
+# Keys an area needs beside its own. South Plaza's doors from the street stay shut until Case 1-1 is done
+# (SouthPlazaLockedDoors), and Case 1 only begins with all three of its keys.
+AREA_NEEDS = {"south_plaza": EARLY_AREA_KEYS}
+
+
+def open_areas(keys) -> frozenset:
+    """The areas Chuck can reach from the safe house with these area keys."""
+    return _open_areas(frozenset(keys))
+
+
+def _reach(keys: frozenset) -> frozenset:
+    key_of = {area: entry[0] for area, entry in AREA_KEYS.items()}
+    reached, todo = {"safe_house"}, ["safe_house"]
+    while todo:
+        here = todo.pop()
+        for a, b in AREA_LINKS:
+            for there in ((b,) if a == here else ()) + ((a,) if b == here else ()):
+                if there not in reached and (there not in key_of or key_of[there] in keys) \
+                        and all(key in keys for key in AREA_NEEDS.get(there, ())):
+                    reached.add(there)
+                    todo.append(there)
+    return frozenset(reached)
+
+
+_REACH_CACHE: dict = {}
+
+
+def _open_areas(keys: frozenset) -> frozenset:
+    found = _REACH_CACHE.get(keys)
+    if found is None:
+        found = _REACH_CACHE[keys] = _reach(keys)
+    return found
+
+
+# Movie posters, by the zone they hang in (as the tracker has them).
+MOVIE_POSTER_ZONES = {"Paddlesaw": "silver_strip", "Laser Sword": "platinum_strip", "Holy Arms": "atlantica",
+                      "Tenderizers": "royal_flush", "Freedom Bear": "yucatan", "Blambow": "food_court",
+                      "Snowball Cannon": "palisades"}
+# Counted checks (Zombrex posters sprayed, Zombrex found) need enough of their spots in reach: spray N needs N + 1
+# posters within reach (one only opens in Case 3-2). Zombrex beyond the one free dose in Royal Flush (and what the
+# story hands over) need every area.
+OPEN_ZOMBREX_FINDS = 1
+
+
+def sprays_in_reach(areas) -> int:
+    return sum(1 for place in SPRAY_POSTER_PLACES if ZONE_AREAS.get(place[0]) in areas)
+
+
+PROGRESSION_ITEMS = set(PROGRESSION_ITEMS) | set(AREA_KEY_NAMES)
+
+
+# ---------------------------------------------------------------- teleport (1.1, the client's /warp)
+# Where /warp sends Chuck: the game loads the area and puts him at one of its own arrival points (the ones its doors
+# use, from the waypoint files), through the bridge mission's "AP_Warp_<index>" (cMissionLoadLevel). The streets get
+# three: Fortune Park, Silver Strip ("North Strip") and Platinum Strip ("South Strip").
+# (name, area, the game's level without "LEVEL_", arrival point)
+WARP_POINTS = [
+    ("Safe House", "safe_house", "SAFEHOUSE", "BoilerRoomEntry"),
+    ("Royal Flush Plaza", "royal_flush", "ROYAL_FLUSH", "Exit_Safehouse"),
+    ("Americana Casino", "americana", "AMERICANA_CASINO", "EntryRoyalFlushPlaza"),
+    ("Fortune City Arena", "arena", "ARENA_BACKSTAGE", "EntryAmericanaCasino"),
+    ("South Plaza", "south_plaza", "SOUTH_PLAZA", "EntryArena"),
+    ("Fortune Park", "outside", "FORTUNE_EXTERIOR", "EntryAtlanticaCasino"),
+    ("Silver Strip", "outside", "FORTUNE_EXTERIOR", "EntrySlotBarn"),
+    ("Platinum Strip", "outside", "FORTUNE_EXTERIOR", "EntryAmericanaCasino"),
+    ("Slot Ranch Casino", "food", "FOOD_BARN", "EntryRoyalFlushPlaza"),
+    ("Yucatan Casino", "yucatan", "YUCATAN_CASINO", "EntryFoodCourt"),
+    ("Palisades Mall", "palisades", "PALISADES", "EntryYucutan"),
+    ("Atlantica Casino", "atlantica", "ATLANTICA_CASINO", "EntryFortunePark"),
+    ("Underground", "underground", "UNDERGROUND", "EntryRoyalFlush"),
+]
+# The areas Chuck may warp from, by the exact name the plugin works out for each level (what its lighting files'
+# names share; from each level file's ContextFileName list in datafile.big). Never from a boss fight, a rooftop or
+# the TIR stage (their own scripts expect him to leave their way): the rooftops read "fortune_exterior" or
+# "yucatan_roof", the TIR stage "arena_stadium", TK's fight "arena_battle". Slot Ranch and the Food Court are one
+# level, "slot_ranch". Seen in game so far: "safehouse" and "royal_flush".
+WARP_FROM = ["safehouse", "royal_flush", "americana", "arena", "south_plaza", "fortune", "slot_ranch", "yucatan",
+             "palisades", "atlantica", "underground"]
+
+# Research parts for the next game session (fired by hand with the plugin's "fire" command): Chuck states whose
+# effect is not known for sure. Candidates for Heavy Boots (no jumping) and for giving Chuck his controls back
+# after an outfit change without its animation. The story's states come in on/off pairs (1/2 attacks, 5/6
+# invulnerable, 11/50 weapon), and 41, 44 and 45 are never used, so they are the likeliest "no jumping".
+RESEARCH_CHUCK_STATES = [1, 2, 4, 37, 41, 43, 44, 45, 49, 50, 53, 72]
+JUMP_OFF_STATE = 44   # Heavy Boots: still a guess until the game session confirms it
+JUMP_ON_STATE = 43    # the story's "EnableJump" (Case 7, safe house)

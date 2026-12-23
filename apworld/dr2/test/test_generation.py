@@ -9,8 +9,12 @@ class TestDefaults(DR2TestBase):
 
 
 class TestOvertimeEverything(DR2TestBase):
-    options = {"goal": "overtime", "case_gate_items": True, "kill_milestones": 8, "level_checks": 25, "zombrex_checks": 8,
+    options = {"goal": "overtime", "case_gate_items": True, "kill_milestones": 6, "level_checks": 25, "zombrex_checks": 8,
                "trap_percentage": 100}
+
+    def test_the_facts_is_a_check_that_holds_nothing_needed(self) -> None:
+        needed = self.world.create_item("Progressive Case Gate")
+        self.assertFalse(self.multiworld.get_location("The Facts", self.player).item_rule(needed))
 
 
 class TestMinimal(DR2TestBase):
@@ -45,7 +49,7 @@ class TestCaseGates(DR2TestBase):
 
     def test_counted_checks_never_wait_for_a_case(self):
         self.collect_all_but(list(CASE_GATE_ITEMS.values()))
-        self.assertTrue(self.can_reach_location("Kill 1,000 Zombies"))
+        self.assertTrue(self.can_reach_location("Kill 666 Zombies"))
         self.assertTrue(self.can_reach_location("Reach Level 5"))
         self.assertTrue(self.can_reach_location("Zombrex Found 1"))
 
@@ -147,11 +151,19 @@ class TestNothingNeededSitsOnASurvivor(DR2TestBase):
             self.assertFalse(loc.item_rule(needed), f"{loc.name} would take an item a run needs")
             self.assertTrue(loc.item_rule(spare))
 
-    def test_last_two_gifts_never_hold_progression(self) -> None:
+    def test_the_checks_that_end_case_7_never_hold_progression(self) -> None:
+        # Katey's gifts end with Case 7, so nothing a gift waits for (its gate, a key) may come out of those checks.
+        needed, spare = self.world.create_item("Case 2 Missions"), self.world.create_item("$1,000")
+        loc = self.multiworld.get_location("Case 7-3: What Lies Beneath", self.player)
+        self.assertFalse(loc.item_rule(needed)); self.assertTrue(loc.item_rule(spare))
+        self.assertTrue(self.multiworld.get_location("Case 7-2: The Only Lead", self.player).item_rule(needed))
+
+    def test_gifts_never_hold_progression(self) -> None:
+        # Katey stops taking gifts when Case 7 ends, so a gift given too late is gone for good.
         needed, spare = self.world.create_item("Case 2 Missions"), self.world.create_item("$1,000")
         for number in range(1, 12):
             loc = self.multiworld.get_location(f"Katey's Gift {number}", self.player)
-            self.assertEqual(loc.item_rule(needed), number <= 9, loc.name)
+            self.assertFalse(loc.item_rule(needed), loc.name)
             self.assertTrue(loc.item_rule(spare))
 
 
@@ -178,10 +190,10 @@ class TestEveryLevel(DR2TestBase):
             self.assertEqual(loc.item_rule(needed), level <= 26, loc.name)
 
 
-class TestUnbuiltTrapsAreNeverPlaced(DR2TestBase):
+class TestDroppedTrapsAreGone(DR2TestBase):
     options = {"trap_percentage": 100}
 
-    def test_no_butterfingers_or_sickness(self) -> None:
+    def test_never_placed(self) -> None:
         names = {item.name for item in self.multiworld.itempool}
         self.assertFalse(names & {"Butterfingers Trap", "Sickness Trap"})
 
@@ -198,9 +210,9 @@ class TestBetaDefaults(DR2TestBase):
     def test_defaults(self) -> None:
         o = self.world.options
         self.assertTrue(o.case_gate_items); self.assertTrue(self.world.fill_slot_data()["second_clock"])
-        self.assertEqual(o.kill_milestones.value, 8); self.assertEqual(o.zombrex_poster_checks.value, 15)
+        self.assertEqual(o.kill_milestones.value, 6); self.assertEqual(o.zombrex_poster_checks.value, 15)
         names = {loc.name for loc in self.multiworld.get_locations(self.player)}
-        self.assertIn("Kill 2,000 Zombies", names); self.assertNotIn("Kill 3,000 Zombies", names)
+        self.assertIn("Kill 666 Zombies", names); self.assertNotIn("Kill 1,500 Zombies", names)
         self.assertIn("Katey's Gift 11", names); self.assertIn("Zombrex Poster Sprayed 15", names)
         self.assertNotIn("Zombrex Poster Sprayed 16", names)
 
@@ -301,4 +313,16 @@ class TestReleaseFiles(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "archipelago.json"), encoding="utf-8") as f:
             manifest = json.load(f)
         self.assertLessEqual(tuplize_version(manifest["minimum_ap_version"]), tuplize_version(__version__))
-        self.assertEqual(manifest["world_version"], "1.0.0")
+        self.assertRegex(manifest["world_version"], r"^\d+\.\d+\.\d+$")    # "major.minor.build", as Archipelago needs
+
+
+class TestDroppedTrapIdsStayEmpty(DR2TestBase):
+    def test_old_ids_do_not_move(self) -> None:
+        from ..Items import item_name_to_id
+        from ..Data import COMBO_CARD_ITEMS
+        self.assertNotIn("Butterfingers Trap", item_name_to_id)
+        self.assertNotIn("Sickness Trap", item_name_to_id)
+        naked = item_name_to_id["Naked Trap"]
+        self.assertEqual(item_name_to_id["Ambush Trap"], naked + 2)
+        self.assertEqual(item_name_to_id["Wrong Number Trap"], naked + 3)
+        self.assertEqual(item_name_to_id[next(iter(COMBO_CARD_ITEMS))], naked + 5)

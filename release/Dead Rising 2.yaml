@@ -1,12 +1,15 @@
-# Dead Rising 2 - Beta 1.0 sample settings. Everything here is the default except the name.
+# Dead Rising 2 - Beta 1.1 sample settings. Everything here is the default except the name.
 name: Chuck
 game: Dead Rising 2
-description: DR2AP Beta 1.0 defaults
+description: DR2AP Beta 1.1 defaults
 Dead Rising 2:
   # Game Options
-  goal: the_facts                 # the_facts or overtime
+  goal: the_facts                 # the_facts, overtime, savior or psychopath_hunter
+  survivors_needed: 40            # savior goal only: 1 to 54 survivors rescued
+  psychopaths_needed: 8           # psychopath_hunter goal only: 1 to 9 psychopaths beaten
   timer_mode: vanilla             # vanilla or slowed
   case_gate_items: true           # six Progressive Case Gates, each opens the next case
+  area_keys: false                # lock eight areas until their key arrives
   survivors_never_expire: true    # off: missed survivors and psychos need a load from save
   progression_balancing: 50
   accessibility: full
@@ -16,11 +19,14 @@ Dead Rising 2:
   include_survivors: true
   include_katey_gifts: true
   include_movie_posters: true
-  kill_milestones: 8              # 0 to 8
+  kill_milestones: 6              # 0 to 6 (50, 100, 200, 400, 500, 666 kills)
   level_checks: 20                # 0 to 49; past about 35 may not be reached in one run
-  zombrex_checks: 4               # 0 to 8
+  zombrex_checks: 4               # 0 to 7
   zombrex_poster_checks: 15       # 0 to 33
+  collectible_unlocks: true       # gifts, movie posters and Zombrex posters each wait for their Gate item
   pawnshop_gift_boxes: true
+  gift_basket_prices: 100         # 10 to 200, percent of normal
+  gift_basket_hints: true         # walking into a pawnshop hints its baskets
 
   # Items
   level_up_stats: false           # for a vanilla feel: true, and the five upgrade counts at 0
@@ -29,14 +35,15 @@ Dead Rising 2:
   attack_upgrades: 6
   speed_upgrades: 3
   throw_upgrades: 4
-  combo_cards_as_items: false     # experimental
-  moves_as_items: false           # experimental
+  combo_cards_as_items: false     # each combo card is an item
+  moves_as_items: false           # each fighting move is an item
 
   # Traps
   trap_percentage: 10
   naked_trap_weight: 6
   ambush_trap_weight: 10
   wrong_number_trap_weight: 5
+  heavy_boots_trap_weight: 0      # Chuck can't jump for a while (still being finished: leave at 0)
 
   # Multiplayer
   death_link: false

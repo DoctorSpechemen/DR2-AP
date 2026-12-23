@@ -15,12 +15,16 @@
 static DWORD g_fake_tick = 100000;
 DWORD GetTickCount() { return g_fake_tick; }
 void YieldProcessor() {}
+LONG InterlockedIncrement(volatile LONG* p) { return ++*p; }
 LONG InterlockedExchange(volatile LONG* target, LONG value) { LONG old = *target; *target = value; return old; }
 static std::string Narrow(const wchar_t* w) { std::string s; for (; *w; ++w) s += (*w == L'\\') ? '/' : static_cast<char>(*w); return s; }
 int _wfopen_s(FILE** file, const wchar_t* path, const wchar_t* mode) { *file = fopen(Narrow(path).c_str(), Narrow(mode).c_str()); return *file ? 0 : 1; }
+static int g_fail_outbox_opens;   // the next so many opens of the outbox fail, as when another program has it open
+FILE* _wfsopen(const wchar_t* path, const wchar_t* mode, int) { if (g_fail_outbox_opens > 0 && Narrow(path).find("outbox") != std::string::npos) { --g_fail_outbox_opens; return nullptr; } return fopen(Narrow(path).c_str(), Narrow(mode).c_str()); }
 HANDLE CreateFileW(LPCWSTR path, DWORD, DWORD, void*, DWORD, DWORD, HANDLE) { FILE* f = fopen(Narrow(path).c_str(), "rb"); return f ? f : INVALID_HANDLE_VALUE; }
 BOOL ReadFile(HANDLE h, void* buffer, DWORD size, DWORD* read, void*) { *read = fread(buffer, 1, size, static_cast<FILE*>(h)); return TRUE; }
 BOOL CloseHandle(HANDLE h) { fclose(static_cast<FILE*>(h)); return TRUE; }
+BOOL MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD) { return rename(Narrow(from).c_str(), Narrow(to).c_str()) == 0; }
 BOOL CreateDirectoryW(LPCWSTR path, void*) { std::string p = Narrow(path); while (!p.empty() && p.back() == '/') p.pop_back(); return mkdir(p.c_str(), 0777) == 0; }
 static bool g_file_fresh = true;
 BOOL GetFileAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS, void* out) {
@@ -64,6 +68,7 @@ static void FindText(const char* name) { g_results = g_result_storage; g_result_
 static std::vector<uint32_t> g_fake_missions;   // addresses of pretend mission definitions
 static uint32_t g_fake_clock;                   // address of a pretend game clock, or 0
 static uint32_t g_fake_hud;                     // address of a pretend on-screen display, or 0
+static size_t ScanAllInto(uint32_t wanted, uint32_t* found, size_t capacity) { size_t n = 0; if (wanted == 0x400000 + 0x83D688 && g_fake_clock != 0 && capacity != 0) found[n++] = g_fake_clock; return n; }
 static void ScanAll(uint32_t low, uint32_t) { g_results = g_result_storage2; g_result_count = 0; if (low == 0x400000 + 0x88F0CC) for (uint32_t d : g_fake_missions) g_results[g_result_count++] = d; if (low == 0x400000 + 0x8AEC40 && g_fake_hud != 0) g_results[g_result_count++] = g_fake_hud; if (low == 0x400000 + 0x83D688 && g_fake_clock != 0) g_results[g_result_count++] = g_fake_clock; }
 static std::wstring PathInGameDir(const wchar_t* name) { return std::wstring(L"/tmp/aptest/") + name; }
 static std::vector<std::string> g_toasts;
@@ -72,7 +77,8 @@ static void QueueToast(const wchar_t* title, const wchar_t* text, int style = kT
 static const uintptr_t kStatsKills = 0x38, kChangeMoneyFunction = 0x442060, kAwardPPFunction = 0x445EC0;
 static const uint32_t kStats = 0x1000000;
 static bool g_main_thread_ok = true;
-static uintptr_t FindPlayerStats() { return kStats; }
+static uintptr_t g_stats_now = kStats;   // 0: the main menu, where the game has no player
+static uintptr_t FindPlayerStats() { return g_stats_now; }
 static std::vector<std::string> g_calls;
 static void ApOnGameMessage(uint32_t kind, uint32_t caller, uint32_t message, const uint32_t* carried);
 static bool CallOnMainThread(uintptr_t function, uint32_t ecx, uint32_t, const uint32_t* args, uint32_t count, uint32_t*) {
@@ -160,7 +166,7 @@ int main() {
     { uint32_t c[6] = { 85001, 0, 0, 0, 0, 0 }; ApOnGameMessage(0x13, 0, 0, c); ApOnGameMessage(0x13, 0, 0, c); ApOnGameMessage(0x13, 0, 0, c); } Tick();
     EXPECT(Outbox("Zombrex Found 1")); EXPECT(Outbox("Zombrex Found 2")); EXPECT(!Outbox("Zombrex Found 3"));
     g_memory[kStats + kStatsKills] = 260; Tick();
-    EXPECT(Outbox("Kill 50 Zombies")); EXPECT(Outbox("Kill 250 Zombies")); EXPECT(!Outbox("Kill 500 Zombies"));
+    EXPECT(Outbox("Kill 50 Zombies")); EXPECT(Outbox("Kill 200 Zombies")); EXPECT(!Outbox("Kill 400 Zombies"));
 
     printf("== death goes out once; a DeathLink coming in kills and is not echoed\n");
     { uint32_t c[6] = { player, FloatToBits(1.0f), FloatToBits(0.0f), 0, 0, 0 }; ApOnGameMessage(0x1A, 0, 0, c); ApOnGameMessage(0x06, static_cast<uint32_t>(g_exe_start + kDeathMessageCallerOffset), 0, c); } Tick();
@@ -212,6 +218,11 @@ int main() {
     EXPECT(Outbox("Katey's Gift 1")); EXPECT(Outbox("Zombrex Poster Sprayed 1")); EXPECT(Outbox("Zombrex Poster Sprayed 2"));
     EXPECT(!Outbox("Zombrex Poster Sprayed 3"));   // the option asked for two
     EXPECT(ApStateGet("gifts_given") == 1); EXPECT(ApStateGet("posters_sprayed") == 3);
+    // a poster sprayed again after loading a save counts nothing; a different one counts
+    EXPECT(ApNoteSpray(5)); EXPECT(ApStateGet("posters_sprayed") == 4);
+    EXPECT(!ApNoteSpray(5)); EXPECT(ApStateGet("posters_sprayed") == 4);
+    EXPECT(ApNoteSpray(6)); EXPECT(ApStateGet("posters_sprayed") == 5);
+    g_ap_state.erase("spray_5"); g_ap_state.erase("spray_6"); ApStateSet("posters_sprayed", 3);
     // which poster: the nearest within reach of where Chuck stands, whatever the level
     { const int n = static_cast<int>(sizeof(kApSprayPosters) / sizeof(kApSprayPosters[0])); EXPECT(n == 35);
       for (int i = 0; i < n; ++i) EXPECT(ApNearestSprayPoster(kApSprayPosters[i].x + 3.0f, kApSprayPosters[i].y, kApSprayPosters[i].z - 4.0f) == i);
@@ -229,6 +240,13 @@ int main() {
         for (int i = 0; i < n; ++i) { const long long p = kApGiftBoxes[i].price; EXPECT(p >= 24000 && p <= 447000);
           EXPECT(ApBoxForPrice(p) == i && ApBoxForPrice(p * 9 / 10) == i && ApBoxForPrice(p * 8 / 10) == i && ApBoxForPrice(p * 81 / 100) == i); }
         EXPECT(ApBoxForPrice(25000) == -1 && ApBoxForPrice(3000) == -1 && ApBoxForPrice(0) == -1);
+        // The seed's prices from the client (Gift Basket Price 25%), then back to normal for the tests below.
+        ApSetBoxPrices("1,2,3"); EXPECT(!g_ap_box_prices_set);                      // the wrong count: ignored
+        ApSetBoxPrices("6000,32000,68200,11800,48200,6500,29500,37500,46800,91200,16800,71200,111800,65200,50500,22200,30200,72800,32200,18000"); EXPECT(g_ap_box_prices_set);
+        EXPECT(ApBoxForPrice(6000) == 0 && ApBoxForPrice(48200) == 4 && ApBoxForPrice(48200 * 9 / 10) == 4);
+        EXPECT(ApBoxForPrice(kApGiftBoxes[4].price) == -1);                         // the normal price no longer counts
+        ApSetBoxPrices("6000,32000,68200,11800,48200,6500,29500,37500,46800,91200,16800,71200,111800,65200,50500,22200,30200,72800,32200,18000,5"); EXPECT(ApBoxPrice(0) == 6000);                   // too many: ignored, kept as they were
+        g_ap_box_prices_set = false; EXPECT(ApBoxForPrice(kApGiftBoxes[4].price) == 4);
         EXPECT(ApNearPawnshop(-205.09f, -4.24f, 38.52f, 40.0f) && !ApNearPawnshop(0.0f, 0.0f, 0.0f, 40.0f));
         g_ap_option_boxes = 20;
         g_ap_money_paid = kApGiftBoxes[3].price; g_ap_money_paid_in_shop = false; ApJudgePayment();
@@ -250,6 +268,90 @@ int main() {
         EXPECT(ApApplyItem(*gate, 0));                             // a spare copy does no harm
         EXPECT(ApItemMessage(gate, gate->name, "").find("every case is open") != std::string::npos);
         for (int n = 2; n <= kApLastCase; ++n) ApStateSet("gate_" + std::to_string(n), 0); }
+      { // collectible gates (1.1): known items, purple box, nothing to hand over
+        const ApItem* paper = ApFindItem("Katey's Gift Gate");
+        const ApItem* pass = ApFindItem("Movie Poster Gate");
+        const ApItem* permit = ApFindItem("Zombrex Poster Gate");
+        EXPECT(paper && pass && permit && paper->kind == kApItemUnlock && paper->progression == 1);
+        EXPECT(paper && ApApplyItem(*paper, 0));
+        EXPECT(paper && ApItemMessage(paper, paper->name, "Ann") == "Katey's Gift Gate from Ann");
+        EXPECT(permit && ApItemMessage(permit, permit->name, "") == "Zombrex Poster Gate"); }
+      { // which collectible gates the seed has, and which have arrived
+        ApSetCollectibleGates("gift,poster");
+        EXPECT(g_ap_gated[1] && g_ap_gated[2] && !g_ap_gated[3]);
+        ApSetCollectibleGates("-");
+        EXPECT(!g_ap_gated[1] && !g_ap_gated[2] && !g_ap_gated[3]);
+        std::vector<ApReceivedItem> got = { { 0, "Movie Poster Gate", "Ann" }, { 1, "Zombrex", "Bo" } };
+        ApNoteGates(got);
+        EXPECT(!g_ap_gate_in[1] && g_ap_gate_in[2] && !g_ap_gate_in[3]);
+        ApNoteGates({});
+        EXPECT(!g_ap_gate_in[2]); }
+      { // area keys: which arrived, what each case still waits for, how the areas join
+        g_ap_option_area_keys = true;
+        ApNoteGates({});
+        EXPECT(ApOpenAreas(0) == ((1u << 8) | (1u << 7)));            // the safe house and Royal Flush only
+        // only ways that are open from the start: the Arena and South Plaza are reached from the street, South Plaza
+        // only with all three of Case 1's keys, and nothing is reached through the Underground
+        EXPECT((ApOpenAreas(1u << 2) & (1u << 0)) && !(ApOpenAreas(1u << 2) & (1u << 1)));                 // Americana key: no Arena
+        EXPECT((ApOpenAreas(1u << 0) & (1u << 5)) && (ApOpenAreas(1u << 0) & (1u << 1)));                  // street key: streets and Arena
+        EXPECT(!(ApOpenAreas((1u << 0) | (1u << 1)) & (1u << 9)));                                        // streets + South Plaza keys: not yet
+        EXPECT(ApOpenAreas((1u << 0) | (1u << 1) | (1u << 2)) & (1u << 9));                               // with Americana's too
+        EXPECT((ApOpenAreas((1u << 7) | (1u << 5)) & (1u << 10)) && !(ApOpenAreas((1u << 7) | (1u << 5)) & (1u << 11)));   // Underground + Yucatan keys
+        EXPECT(ApCaseKeyWanted(1) == "South Plaza Key" || ApCaseKeyWanted(1) == "Americana Casino Key");
+        std::vector<ApReceivedItem> got = { { 0, "Americana Casino Key", "Ann" } };
+        ApNoteGates(got);
+        EXPECT(g_ap_keys_in == 0x04);
+        EXPECT(ApCaseKeyWanted(1) == "Fortune City Key" || ApCaseKeyWanted(1) == "South Plaza Key");   // the Arena comes with Americana
+        got.push_back({ 1, "South Plaza Key", "Bo" });
+        ApNoteGates(got);
+        EXPECT(ApCaseKeyWanted(1) == "Fortune City Key");              // Case 1-2 reaches South Plaza from the street
+        { auto all = got; all.push_back({ 9, "Fortune City Key", "Ed" }); ApNoteGates(all);
+          EXPECT(ApCaseKeyWanted(1).empty()); ApNoteGates(got); }
+        EXPECT(ApCaseKeyWanted(4) == "Yucatan Casino Key");
+        got.push_back({ 2, "Yucatan Casino Key", "Cy" });
+        ApNoteGates(got);
+        EXPECT(ApCaseKeyWanted(4) == "a key that opens the way");     // no street, Slot Ranch or Underground key
+        got.push_back({ 3, "Slot Ranch Key", "Di" });
+        ApNoteGates(got);
+        EXPECT(ApCaseKeyWanted(4).empty());                            // Royal Flush -> Slot Ranch -> Yucatan
+        EXPECT(ApCaseKeyWanted(5) == "Fortune City Key");
+        g_ap_option_area_keys = false;
+        EXPECT(ApCaseKeyWanted(7).empty());
+        ApNoteGates({}); }
+      { // teleport and heavy boots: the client's request is kept for the next tick; with no game to run the
+        // bridge's "AP_JumpOff", the trap is not delivered (it is tried again later) and no timer is started
+        EXPECT(ApHandleCommand("warp 9"));
+        EXPECT(g_ap_warp_wanted == 9);
+        InterlockedExchange(&g_ap_warp_wanted, -1);
+        EXPECT(std::string(kApWarpNames[9]) == "Yucatan Casino");
+        EXPECT(!ApHeavyBootsTrap());
+        EXPECT(g_ap_heavy_boots_until == 0);
+        bool owed = false;   // a Heavy Boots that could not run is tried again like the other traps
+        for (const int trap : kApOwedTraps) owed = owed || trap == kApTrapHeavyBoots;
+        EXPECT(owed); }
+      { // the prologue: no door is locked and nobody teleports until Chuck has reached the safe house once
+        const std::string seed = g_ap_seed; if (g_ap_seed.empty()) g_ap_seed = "prologue-test";
+        g_ap_state.erase("reached_safehouse");
+        g_ap_level = "arena"; g_ap_level_read_at = GetTickCount();
+        EXPECT(!ApPrologueOver());
+        g_ap_warp_asked_at = GetTickCount(); InterlockedExchange(&g_ap_warp_wanted, 2);
+        ApDoWarp(); EXPECT(g_ap_warp_wanted == -1);                       // refused, and the request is gone
+        g_ap_level = "safehouse"; g_ap_level_read_at = GetTickCount();
+        EXPECT(ApPrologueOver());
+        g_ap_level = "arena"; g_ap_level_read_at = GetTickCount();
+        EXPECT(ApPrologueOver());                                           // remembered from now on
+        g_ap_warp_asked_at = GetTickCount() - 60000; InterlockedExchange(&g_ap_warp_wanted, 2);
+        ApDoWarp(); EXPECT(g_ap_warp_wanted == -1);                       // asked a minute ago: dropped
+        // only from ordinary areas, by their exact names: never a rooftop, the TIR stage or a boss fight
+        for (const char* place : { "yucatan_roof", "fortune_exterior", "arena_stadium", "arena_battle", "tape_die", "laboratory", "" }) {
+            g_ap_level = place; g_ap_level_read_at = GetTickCount(); g_toasts.clear();
+            g_ap_warp_asked_at = GetTickCount(); InterlockedExchange(&g_ap_warp_wanted, 2);
+            ApDoWarp(); EXPECT(g_ap_warp_wanted == -1); EXPECT(!g_toasts.empty() && g_toasts.back().find("can't teleport") != std::string::npos); }
+        for (const char* place : { "arena", "slot_ranch", "fortune", "south_plaza", "royal_flush", "safehouse" }) {
+            g_ap_level = place; g_ap_level_read_at = GetTickCount(); g_toasts.clear();
+            g_ap_warp_asked_at = GetTickCount(); InterlockedExchange(&g_ap_warp_wanted, 2);
+            ApDoWarp(); EXPECT(g_toasts.empty() || g_toasts.back().find("can't teleport") == std::string::npos); }
+        g_ap_level = ""; g_ap_level_read_at = 0; g_ap_state.erase("reached_safehouse"); g_ap_seed = seed; }
       EXPECT(ApIsPawnshopSpot(-205.09f, -4.24f, 38.52f));        // where Chuck stood after buying one
       EXPECT(!ApIsPawnshopSpot(-107.290f, -0.542f, -107.391f));  // the free Zombrex nearest to a shop
       EXPECT(!ApIsPawnshopSpot(25.332f, -5.205f, 17.774f)); EXPECT(!ApIsPawnshopSpot(294.764f, 6.026f, -294.288f));
@@ -328,12 +430,12 @@ int main() {
         EXPECT(g_memory[speed] == 12);
         set_clock(0, 19, 28); Tick();                         // inside the margin, no gate item: stopped, and the player is told
         EXPECT(g_memory[speed] == 0);
-        EXPECT(Count(g_toasts, "Time stopped | Case 2 begins when you receive Case 2 Missions [orange]") == 1);
+        EXPECT(Count(g_toasts, "Time stopped | Case 2 waits for Progressive Case Gate [orange]") == 1);
         Tick(3); EXPECT(g_memory[speed] == 0); EXPECT(Count(g_toasts, "Time stopped") == 1);   // told once, not every tick
         WriteItems("seed gatetest\noption case_gates on\n1|Case 2 Missions|Ann\n"); Tick(2);
         EXPECT(g_memory[speed] == 12);                       // the item arrives: time moves again
         set_clock(1, 9, 59); Tick();                          // day 2 09:59, just before Case 3 at 10:00 on day 2: held again
-        EXPECT(g_memory[speed] == 0); EXPECT(Count(g_toasts, "Case 3 begins") == 1);
+        EXPECT(g_memory[speed] == 0); EXPECT(Count(g_toasts, "Case 3 waits") == 1);
         EXPECT(ApHandleCommand("gate 3 1")); Tick(); EXPECT(g_memory[speed] == 12);
         EXPECT(ApHandleCommand("clock")); EXPECT(ApHandleCommand("clock 0 8 30")); EXPECT(g_memory[g_fake_clock + 0x18] == 8);
         // a clock somebody else stopped is not this plugin's to restart
@@ -352,15 +454,37 @@ int main() {
             g_memory[c71 + 0x81C] = c71; g_memory[c71 + 0x828] = 291601; g_memory[c71 + 0x82C] = 291601 + 54000;
             g_ap_watched_missions.clear(); g_toasts.clear();
             WriteItems("seed gate7test\noption case_gates on\n1|Case 2 Missions|A\n2|Case 3 Missions|A\n3|Case 4 Missions|A\n4|Case 5 Missions|A\n5|Case 6 Missions|A\n");
-            set_clock(3, 12, 0); Tick(4);
+            set_clock(3, 12, 0); Tick(9);   /* rev6C: a relink now needs its three seconds of live play first */
             EXPECT(g_memory[c71 + 0x44] == 590000 && g_memory[c71 + 0x828] == 590000 && g_memory[c71 + 0x82C] == 590000 + 54000);   // parked
             EXPECT(g_memory[speed] == 12);                                   // Case 6-4 still running: the clock runs
             Mission("Case6-4", 2); Tick(2);
-            EXPECT(g_memory[speed] == 0 && Count(g_toasts, "Case 7 begins when you receive Case 7 Missions [orange]") == 1);
+            EXPECT(g_memory[speed] == 0 && Count(g_toasts, "Case 7 waits for Progressive Case Gate [orange]") == 1);
             WriteItems("seed gate7test\noption case_gates on\n1|Case 2 Missions|A\n2|Case 3 Missions|A\n3|Case 4 Missions|A\n4|Case 5 Missions|A\n5|Case 6 Missions|A\n6|Case 7 Missions|A\n"); Tick(3);
             EXPECT(g_memory[speed] == 12 && g_memory[c71 + 0x44] == 291601 && g_memory[c71 + 0x828] == 291601);              // released, start put back
             Mission("Case7-1", 1); Tick(2); EXPECT(g_memory[speed] == 12);
             (void)c64;
+        }
+        printf("== the clock waits at the end of an unfinished case\n");
+        {
+            g_ap_option_case_gates = false; g_ap_watched_missions.clear(); g_toasts.clear();
+            Mission("Zombrex1GiveZombrex", 2); Mission("Case1-1", 2); Mission("Case1-2", 1); Mission("Case1-3", 0);
+            WriteItems("seed endtest\noption cases_never_expire on\n");
+            set_clock(0, 16, 0); Tick(4); EXPECT(g_memory[speed] == 12);            // an hour before Case 1-2's end (17:00)
+            set_clock(0, 16, 59); Tick(1); EXPECT(g_memory[speed] == 12);           // at its end, but only for a moment so far
+            Tick(4); EXPECT(g_memory[speed] == 0); EXPECT(g_ap_held_case == 1);      // still there: the clock waits
+            EXPECT(Count(g_toasts, "Time stopped | The clock waits until you finish Case 1-2 [orange]") == 0);   // told once it has lasted
+            Tick(40); EXPECT(Count(g_toasts, "Time stopped | The clock waits until you finish Case 1-2 [orange]") == 1);
+            Mission("Case1-2", 2); Tick(2); EXPECT(g_memory[speed] == 0);            // Case 1-3 has the same end: still waiting
+            Mission("Case1-3", 2); Mission("Case1-4", 2); Mission("Case2-1", 0); Tick(2);
+            EXPECT(g_memory[speed] == 12); EXPECT(g_ap_held_case == 0);              // Case 2-1 ends later: the clock runs
+            // Katey's first dose: only in its own hour, and only while it is running
+            Mission("Zombrex1GiveZombrex", 0); Mission("Case1-1", 0); set_clock(0, 6, 0); Tick(5); EXPECT(g_memory[speed] == 12);
+            Mission("Zombrex1GiveZombrex", 1); set_clock(0, 7, 59); Tick(5); EXPECT(g_memory[speed] == 0);
+            Mission("Zombrex1GiveZombrex", 2); Mission("Case1-1", 2); Tick(2); EXPECT(g_memory[speed] == 12);
+            // a failed case is not the clock's to wait for
+            Mission("Case2-1", 3); set_clock(0, 20, 29); Tick(6); EXPECT(g_memory[speed] == 12);
+            // the tests that follow pretend clocks and cases that do not fit together: no story for the clock to wait for
+            Mission("Zombrex1GiveZombrex", 3); g_ap_option_cases_full = false;
         }
         g_ap_option_case_gates = false;
         printf("== full timers\n");
@@ -511,6 +635,170 @@ int main() {
     g_memory[kStats + 0x5C] = 4; EXPECT(ApHandleCommand("slots")); EXPECT(ApHandleCommand("slots health 6")); EXPECT(g_memory[kStats + 0x5C] == 6);
     EXPECT(ApHandleCommand("slots health 99")); EXPECT(g_memory[kStats + 0x5C] == 6); EXPECT(ApHandleCommand("pattern 01 51 20 01"));
 
+    printf("== the main menu is not live: a DeathLink that comes there is dropped, and old mission addresses are forgotten\n");
+    { WriteItems("seed menutest\n"); g_memory[bridge_instance + 0x08] = 1; Tick(8); EXPECT(g_ap_was_live);
+      g_ap_mission_by_name["Case7-1"] = 0x12345678;
+      g_stats_now = 0; g_memory[bridge_instance + 0x08] = 0; Tick(4);
+      EXPECT(!g_ap_was_live); EXPECT(g_ap_mission_by_name.count("Case7-1") == 0 || g_ap_mission_by_name["Case7-1"] != 0x12345678);
+      g_memory[kStats + kStatsHealth] = FloatToBits(400.0f);
+      EXPECT(ApHandleCommand("deathlink Bob died at the menu.")); EXPECT(!g_ap_deathlink_pending);
+      g_stats_now = kStats; Tick(2); g_memory[bridge_instance + 0x08] = 1; Tick(10);
+      EXPECT(g_ap_was_live); EXPECT(BitsToFloat(g_memory[kStats + kStatsHealth]) == 400.0f); }
+
+    printf("== printlog: the game's debug texts, with their values filled in\n");
+    { const auto poke = [](uint32_t at, const std::string& text) {      // text into pretend memory, 4 bytes at a time
+          for (size_t i = 0; i <= text.size(); i += 4) { uint32_t four = 0;
+              for (size_t j = 0; j < 4 && i + j < text.size(); ++j) four |= static_cast<uint32_t>(static_cast<unsigned char>(text[i + j])) << (8 * j);
+              g_memory[at + static_cast<uint32_t>(i)] = four; } };
+      poke(0x500000, "Door %s is %d of %u (%x) %5.2f%% done\n"); poke(0x500100, "LoadingBay");
+      char text[240]; EXPECT(ApReadPrintText(0x500100, text, sizeof(text)) == 10 && std::string(text) == "LoadingBay");
+      EXPECT(ApReadPrintText(0x20, text, sizeof(text)) == 0); EXPECT(ApReadPrintText(0x777000, text, sizeof(text)) == 0);
+      const double half = 12.5; uint32_t bits[2]; memcpy(bits, &half, sizeof(bits));
+      const uint32_t values[] = { 0x500100, static_cast<uint32_t>(-3), 7, 255, bits[0], bits[1] };
+      char format[200]; ApReadPrintText(0x500000, format, sizeof(format));
+      ApFormatPrint(format, values, 6, text, sizeof(text));
+      EXPECT(std::string(text) == "Door LoadingBay is -3 of 7 (FF) 12.5% done ");
+      ApFormatPrint("%s %s %d", values, 1, text, sizeof(text)); EXPECT(std::string(text) == "LoadingBay ? 0");   // values run out
+      ApFormatPrint("100%", values, 0, text, sizeof(text)); EXPECT(std::string(text) == "100");
+      char tiny[8]; ApFormatPrint("abcdefghijklmnop", values, 0, tiny, sizeof(tiny)); EXPECT(std::string(tiny) == "abcdefg");
+      // through the hook: id and level first, then the text and its values; only texts with the word asked for
+      EXPECT(ApHandleCommand("printlog 12345")); EXPECT(!g_ap_print_hooked);              // not in the game's code
+      char command[64]; snprintf(command, sizeof(command), "printlog %X DOOR", static_cast<unsigned>(g_exe_start + 0x100));
+      EXPECT(ApHandleCommand(command)); EXPECT(g_ap_print_hooked);
+      const uint32_t stack = 0x600000; uint32_t frame[] = { 0xAAAA, 3, 1, 0x500000, 0x500100, 1, 2, 3, bits[0], bits[1] };
+      for (int i = 0; i < 10; ++i) g_memory[stack + 4 * i] = frame[i];
+      SafetyHookContext context = {}; context.esp = stack;
+      ApOnPrint(context); ApOnPrint(context);                                               // the same twice: kept once
+      poke(0x500200, "nothing about it"); g_memory[stack + 12] = 0x500200; ApOnPrint(context);
+      const size_t before_logs = g_log.size(); ApFlushPrintLog();
+      EXPECT(g_log.size() == before_logs + 1 && g_log.back() == "game: Door LoadingBay is 1 of 2 (3) 12.5% done ");
+      EXPECT(ApHandleCommand("printlog off")); EXPECT(!g_ap_print_hooked); }
+
+    printf("== a held clock stays held through a load, and through closing the game and starting it again\n");
+    {
+        const uint32_t speed = 0x400000 + 0x950D00;
+        auto set_clock = [](uint32_t d, uint32_t h, uint32_t m) { g_memory[g_fake_clock + 0x14] = d; g_memory[g_fake_clock + 0x18] = h; g_memory[g_fake_clock + 0x1C] = m; g_memory[g_fake_clock + 0x20] = 0; };
+        // ticks on which the clock ran, from now until play has been live again for a while
+        auto ran_through_load = [&]() { g_memory[bridge_instance + 0x08] = 0; Tick(4); g_memory[bridge_instance + 0x08] = 1;
+            int ran = 0; for (int i = 0; i < 16; ++i) { Tick(); ran += g_memory[speed] != 0; } return ran; };
+        // as when the game has just been started: nothing in the plugin's memory, the game's own clock speed
+        auto game_restarted = [&]() { g_memory[bridge_instance + 0x08] = 0; Tick(2);
+            g_ap_held_case = 0; g_ap_story_due_since = 0; g_ap_clock_stopped_by_us = false; g_memory[speed] = 12;
+            g_ap_watched_missions.clear(); g_ap_mission_by_name.clear(); g_ap_clock = 0; g_ap_last_clock_search = 0;
+            int ran = 0; for (int i = 0; i < 4; ++i) { Tick(); ran += g_memory[speed] != 0; }     // the menu and the load
+            g_memory[bridge_instance + 0x08] = 1;
+            for (int i = 0; i < 16; ++i) { Tick(); ran += g_memory[speed] != 0; } return ran; };
+        g_fake_clock = 0x6000000; g_stats_now = kStats; g_ap_option_area_keys = false; g_ap_option_case_gates = false;
+        g_ap_watched_missions.clear(); g_toasts.clear(); g_memory[speed] = 12; g_memory[bridge_instance + 0x08] = 1;
+        // the end of a case
+        Mission("Zombrex1GiveZombrex", 2); Mission("Case1-1", 2); Mission("Case1-2", 1); Mission("Case1-3", 0);
+        WriteItems("seed holdload\noption cases_never_expire on\n");
+        set_clock(0, 16, 0); Tick(10); EXPECT(g_ap_was_live && g_memory[speed] == 12 && ApStateGet("held_case") == 0);
+        EXPECT(ran_through_load() == 0 || g_memory[speed] == 12);                    // nothing held: a load leaves the clock alone
+        EXPECT(g_memory[speed] == 12);
+        set_clock(0, 16, 59); Tick(6); EXPECT(g_memory[speed] == 0 && g_ap_held_case == 1 && ApStateGet("held_case") == 1);
+        EXPECT(ran_through_load() == 0); EXPECT(g_ap_held_case == 1);                // a load: not one tick of running clock
+        EXPECT(game_restarted() == 0); EXPECT(g_ap_held_case == 1 && g_memory[speed] == 0);   // the game closed and started again
+        Mission("Case1-2", 2); Mission("Case1-3", 2); Mission("Case1-4", 2); Mission("Case2-1", 0); Tick(2);
+        EXPECT(g_memory[speed] == 12 && ApStateGet("held_case") == 0);               // finished: it runs, and that is kept too
+        EXPECT(game_restarted() == 20);                                              // nothing held: the clock is never touched
+        Mission("Zombrex1GiveZombrex", 3); g_ap_option_cases_full = false;
+        // a case gate
+        WriteItems("seed holdload2\noption case_gates on\n");
+        set_clock(0, 19, 28); Tick(4); EXPECT(g_memory[speed] == 0 && g_ap_held_case == 2 && ApStateGet("held_case") == 2);
+        EXPECT(ran_through_load() == 0); EXPECT(game_restarted() == 0); EXPECT(g_ap_held_case == 2);
+        // the Case 7 gate, which goes by the missions: a load must not let it go for a moment, or say it twice
+        Mission("Case6-4", 2); Mission("Case7-1", 0); g_ap_watched_missions.clear(); g_toasts.clear();
+        WriteItems("seed holdload3\noption case_gates on\n1|Case 2 Missions|A\n2|Case 3 Missions|A\n3|Case 4 Missions|A\n4|Case 5 Missions|A\n5|Case 6 Missions|A\n");
+        set_clock(3, 12, 0); Tick(6); EXPECT(g_memory[speed] == 0 && g_ap_held_case == 7 && Count(g_toasts, "Case 7 waits") == 1);
+        EXPECT(ran_through_load() == 0); EXPECT(g_ap_held_case == 7 && Count(g_toasts, "Case 7 waits") == 1);
+        // the client goes away at the menu: a normal game gets its clock back
+        g_memory[bridge_instance + 0x08] = 0; Tick(2); EXPECT(g_memory[speed] == 0);
+        g_file_fresh = false; Tick(2); EXPECT(g_memory[speed] == 12); g_file_fresh = true;
+        g_memory[bridge_instance + 0x08] = 1; Mission("Case6-4", 1); g_ap_option_case_gates = false;
+        WriteItems("seed holdload4\n"); Tick(8); EXPECT(g_memory[speed] == 12);
+    }
+    printf("== a film at the cinema cannot move a stopped clock on, nor carry it past the point where it has to wait\n");
+    {
+        auto set_clock = [](uint32_t d, uint32_t h, uint32_t m, uint32_t s) { g_memory[g_fake_clock + 0x14] = d; g_memory[g_fake_clock + 0x18] = h; g_memory[g_fake_clock + 0x1C] = m; g_memory[g_fake_clock + 0x20] = s; };
+        auto reads = []() { return ((g_memory[g_fake_clock + 0x14] * 24 + g_memory[g_fake_clock + 0x18]) * 60 + g_memory[g_fake_clock + 0x1C]) * 60 + g_memory[g_fake_clock + 0x20]; };
+        Mission("Zombrex1GiveZombrex", 2); Mission("Case1-1", 2); Mission("Case1-2", 2); Mission("Case1-3", 2); Mission("Case1-4", 2); Mission("Case2-1", 0);
+        WriteItems("seed film\noption case_gates on\noption cases_never_expire on\n");
+        g_memory[bridge_instance + 0x08] = 1; set_clock(0, 19, 28, 24); Tick(12);
+        EXPECT(g_ap_held_case == 2); ApClockFrame(); EXPECT(reads() == 70104);
+        set_clock(0, 20, 30, 24); ApClockFrame(); EXPECT(reads() == 70104);              // exactly what happened on 2026-12-19
+        Tick(2); EXPECT(g_ap_held_case == 2 && reads() == 70104);
+        set_clock(0, 8, 0, 0); ApClockFrame(); EXPECT(reads() == 28800);                 // backwards (a load): left alone
+        Tick(2); EXPECT(g_ap_held_case == 0);
+        set_clock(0, 19, 0, 0); g_ap_clock_wall = -1; ApClockFrame(); Tick(2); ApClockFrame();   // not held yet, half an hour before
+        EXPECT(g_ap_held_case == 0 && g_ap_clock_wall == 70200 - 120);
+        set_clock(0, 20, 2, 0); ApClockFrame(); EXPECT(reads() == 70080);                // cut short where Case 2 has to wait
+        Tick(2); EXPECT(g_ap_held_case == 2);
+        // with the gate in: free to go on to the end of Case 2-1 and no further
+        WriteItems("seed film\noption case_gates on\noption cases_never_expire on\n1|Case 2 Missions|A\n"); Tick(3);
+        EXPECT(g_ap_held_case == 0 && g_ap_clock_wall == 73800 - 120);
+        set_clock(0, 19, 29, 0); g_ap_clock_wall = -1; ApClockFrame(); Tick(2); ApClockFrame();
+        set_clock(0, 20, 0, 0); ApClockFrame(); EXPECT(reads() == 72000);                // a jump that passes nothing: allowed
+        set_clock(0, 21, 2, 0); ApClockFrame(); EXPECT(reads() == 73680);
+        // a waiting mission whose time has passed is kept open in its running copy too (Case 2-1 failed there on 2026-12-19)
+        {
+            const uint32_t def = g_ap_mission_by_name["Case2-1"], copy = def + 0x800;
+            g_memory[def + 0x40] = 81555; g_memory[def + 0x44] = 70200; g_memory[def + 0x48] = 3600; g_memory[def + 0x88] = 1;
+            g_memory[def + 0x104] = copy; g_memory[copy + 0x1C] = def; g_memory[copy + 0x28] = 70200; g_memory[copy + 0x2C] = 73800;
+            const uint32_t clock_now = 73824; set_clock(0, 20, 30, 24); ApKeepTimersFull(GetTickCount());
+            EXPECT(g_memory[copy + 0x2C] == clock_now + 1800 && g_memory[copy + 0x28] < clock_now);
+            g_memory[def + 0x40] = 0;
+        }
+        // a time the story itself sets is never undone (Katey's first dose puts it at 9:00)
+        Mission("Zombrex1GiveZombrex", 1); set_clock(0, 7, 58, 0); g_ap_clock_wall = -1; ApClockFrame(); Tick(6); ApClockFrame();
+        EXPECT(g_ap_held_case == 1);
+        set_clock(0, 9, 0, 0); ApClockFrame(); EXPECT(reads() == 32400);
+        // not in play, or the client gone: the clock is the game's own
+        Mission("Zombrex1GiveZombrex", 2); set_clock(0, 19, 28, 24); Tick(2); g_memory[bridge_instance + 0x08] = 0; Tick(2);
+        ApClockFrame(); set_clock(0, 20, 30, 24); ApClockFrame(); EXPECT(reads() == 73824);
+        g_memory[bridge_instance + 0x08] = 1; g_file_fresh = false; Tick(2); ApClockFrame(); set_clock(0, 21, 45, 0); ApClockFrame(); EXPECT(reads() == 78300);
+        g_file_fresh = true; Mission("Zombrex1GiveZombrex", 3); g_ap_option_cases_full = false; g_ap_option_case_gates = false; WriteItems("seed film2\n"); Tick(8);
+    }
+    printf("== the message names everything a case waits for\n");
+    {
+        g_ap_option_area_keys = true; g_ap_keys_in = 0;
+        const std::string all = ApCaseWaitsFor(1, false);
+        EXPECT(all.find("South Plaza Key") != std::string::npos && all.find("Americana Casino Key") != std::string::npos && all.find("Fortune City Key") != std::string::npos && all.find("Gate") == std::string::npos);
+        for (int i = 0; i < 8; ++i) if (std::string(kApAreaKeys[i].item) == "Americana Casino Key") g_ap_keys_in |= 1u << i;
+        EXPECT(ApCaseWaitsFor(1, false).find("Americana") == std::string::npos && ApCaseWaitsFor(1, false).find("South Plaza Key") != std::string::npos);
+        g_ap_keys_in = 0; EXPECT(ApCaseWaitsFor(7, true).find("Progressive Case Gate, ") == 0 && ApCaseWaitsFor(7, true).find(" more") != std::string::npos);
+        g_ap_keys_in = 0xFFFFFFFFu; EXPECT(ApCaseWaitsFor(2, true) == "Progressive Case Gate");
+        g_ap_option_area_keys = false; g_ap_keys_in = 0;
+    }
+    printf("== the teleport works with area keys off: reaching the safe house is noted whatever the options\n");
+    {
+        g_ap_option_area_keys = false; g_ap_state.erase("reached_safehouse"); g_toasts.clear();
+        g_ap_level = "safehouse"; g_ap_level_read_at = GetTickCount(); Tick(2);
+        EXPECT(ApStateGet("reached_safehouse") == 1);
+        g_ap_level = "royal_flush"; g_ap_level_read_at = GetTickCount();
+        g_ap_warp_asked_at = GetTickCount(); InterlockedExchange(&g_ap_warp_wanted, 2); ApDoWarp();
+        EXPECT(Count(g_toasts, "Not until you reach the safe house") == 0);
+        g_ap_level = ""; g_ap_level_read_at = 0;
+    }
+    printf("== a check the outbox would not take is written a moment later\n");
+    {
+        WriteItems("seed busybox\n"); Tick(8);
+        g_fail_outbox_opens = 2; ApSendLine("Late Check Test"); EXPECT(!Outbox("Late Check Test"));
+        Tick(1); EXPECT(!Outbox("Late Check Test"));        // still busy
+        Tick(1); EXPECT(Outbox("Late Check Test"));         // free again: written, once
+        ApSendLine("Late Check Test"); Tick(2);
+        const std::string all = ReadAll(("/tmp/aptest/dr2_ap_seeds/" + g_ap_seed + "/dr2_ap_outbox.txt").c_str());
+        EXPECT(all.find("Late Check Test") == all.rfind("Late Check Test"));
+    }
+    printf("== a save loaded while the client was away is noticed when it is back\n");
+    {
+        WriteItems("seed awayload\n"); g_memory[bridge_instance + 0x08] = 1; Tick(8); EXPECT(g_ap_was_live);
+        g_ap_mission_by_name["Case7-1"] = 0x12345678;          // an address from before the load
+        g_file_fresh = false; Tick(2); g_file_fresh = true; Tick(1);
+        EXPECT(!g_ap_was_live);                                  // back, but live play is found afresh first
+        Tick(8); EXPECT(g_ap_was_live);
+        EXPECT(g_ap_mission_by_name.count("Case7-1") == 0 || g_ap_mission_by_name["Case7-1"] != 0x12345678);
+    }
     printf("\noutbox:\n%s\nstate:\n%s\n", ReadAll("/tmp/aptest/dr2_ap_seeds/123-AB_c/dr2_ap_outbox.txt").c_str(), ReadAll("/tmp/aptest/dr2_ap_seeds/123-AB_c/dr2_ap_state.txt").c_str());
     printf(g_failed ? "%d CHECK(S) FAILED\n" : "ALL CHECKS PASSED\n", g_failed);
     return g_failed ? 1 : 0;

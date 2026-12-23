@@ -50,6 +50,8 @@ LONG InterlockedExchange(volatile LONG*, LONG); LONG InterlockedIncrement(volati
 SIZE_T VirtualQuery(LPCVOID, MEMORY_BASIC_INFORMATION*, SIZE_T); void GetSystemInfo(SYSTEM_INFO*); BOOL VirtualProtect(LPVOID, SIZE_T, DWORD, DWORD*);
 LPVOID VirtualAlloc(LPVOID, SIZE_T, DWORD, DWORD); BOOL VirtualFree(LPVOID, SIZE_T, DWORD); BOOL FlushInstructionCache(HANDLE, LPCVOID, SIZE_T); HANDLE GetCurrentProcess();
 HANDLE CreateFileW(LPCWSTR, DWORD, DWORD, void*, DWORD, DWORD, HANDLE); BOOL ReadFile(HANDLE, void*, DWORD, DWORD*, void*); BOOL CloseHandle(HANDLE); BOOL DeleteFileW(LPCWSTR);
+#define MOVEFILE_REPLACE_EXISTING 1
+BOOL MoveFileExW(LPCWSTR, LPCWSTR, DWORD);
 BOOL CreateDirectoryW(LPCWSTR, void*); BOOL GetFileAttributesExW(LPCWSTR, GET_FILEEX_INFO_LEVELS, void*); void GetSystemTimeAsFileTime(FILETIME*);
 int MultiByteToWideChar(UINT, DWORD, const char*, int, wchar_t*, int);
 HWND GetForegroundWindow(); DWORD GetWindowThreadProcessId(HWND, DWORD*); DWORD GetCurrentProcessId(); DWORD GetCurrentThreadId(); short GetAsyncKeyState(int);
@@ -60,6 +62,8 @@ HANDLE OpenThread(DWORD, BOOL, DWORD); DWORD SuspendThread(HANDLE); DWORD Resume
 BOOL PlaySoundW(LPCWSTR, HMODULE, DWORD);
 void ZeroMemory(void*, size_t);
 int _wfopen_s(FILE**, const wchar_t*, const wchar_t*);
+FILE* _wfsopen(const wchar_t*, const wchar_t*, int);
+#define _SH_DENYNO 0x40
 int vsnprintf_s(char*, size_t, size_t, const char*, va_list);
 template <size_t N, typename... A> int sprintf_s(char (&buffer)[N], const char* format, A... args);
 template <typename... A> int sprintf_s(char* buffer, size_t size, const char* format, A... args);

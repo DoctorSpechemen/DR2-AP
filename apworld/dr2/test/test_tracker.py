@@ -202,3 +202,115 @@ class TestProgressiveGatesOnTracker(unittest.TestCase):
         self.assertEqual(got, {2: True, 3: True, 4: False, 5: False, 6: False, 7: False})
         old = build_state(set(), set(), ["Case 2 Missions"], {"case_gate_items": True}, "Chuck", {})
         self.assertTrue({row["case"]: row["got"] for row in old["gate_rows"]}[2])   # seeds from before still show
+
+
+class TestTrackerShowsTheSeedsPrices(unittest.TestCase):
+    def test_prices_from_slot_data(self):
+        from ..Data import basket_prices, PAWNSHOP_BOXES
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        name = PAWNSHOP_BOXES[0][1]
+        code = location_table[name].code
+        cheap = basket_prices(25)
+        state = build_state(set(), {code}, [], {"gift_basket_prices": cheap}, "Chuck", {})
+        text = repr(state)
+        self.assertIn(f"${cheap[0]:,}", text)
+        self.assertNotIn(f"${PAWNSHOP_BOXES[0][-1]:,}", text)
+
+
+class TestTrackerSaviorGoal(unittest.TestCase):
+    def test_savior_shows_progress(self):
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        survivors = [d.code for d in location_table.values() if d.category == "survivor"][:3]
+        state = build_state(set(survivors[:2]), {survivors[2]}, [], {"goal": 2, "survivors_needed": 30}, "Chuck", {})
+        self.assertEqual(state["goal"], "Savior (2 of 30 rescued)")
+        self.assertEqual(build_state(set(), set(), [], {"goal": 1}, "Chuck", {})["goal"], "Overtime")
+
+
+class TestTrackerAreaKeys(unittest.TestCase):
+    def test_locked_zone_counts_its_checks(self):
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        code = location_table["Rescue Jacob Skinner"].code   # in the Atlantica Casino
+        state = build_state(set(), {code}, [], {"area_keys": True}, "Chuck", {})
+        zone = next(z for z in state["zones"] if z["id"] == "atlantica")
+        self.assertEqual(zone["checks"], [])
+        self.assertEqual(zone["hidden"], 1)
+        self.assertIn("Locked until the Atlantica Casino Key arrives", zone["notes"])
+        state = build_state(set(), {code}, ["Atlantica Casino Key"], {"area_keys": True}, "Chuck", {})
+        zone = next(z for z in state["zones"] if z["id"] == "atlantica")
+        self.assertEqual(zone["checks"], [])                       # its key is in, but the streets are still locked
+        self.assertIn("Locked: the way in is through an area that is still locked", zone["notes"])
+        from ..Data import AREA_KEY_NAMES   # with every key, his zone and his case (Case 4) are open
+        state = build_state(set(), {code}, list(AREA_KEY_NAMES), {"area_keys": True}, "Chuck", {})
+        zone = next(z for z in state["zones"] if z["id"] == "atlantica")
+        self.assertEqual(len(zone["checks"]), 1)
+        self.assertIn({"name": "Fortune City Key", "have": True}, state["keys"])
+        self.assertEqual(len(state["keys"]), 8)
+
+    def test_check_reaching_past_its_zone(self):
+        # Camille is listed in Royal Flush, but her mission is on the hotel roof: hidden until South Plaza opens.
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        code = location_table["Rescue Camille Payne"].code
+        from ..Data import AREA_KEY_NAMES
+        keys = [key for key in AREA_KEY_NAMES if key != "South Plaza Key"]
+        state = build_state(set(), {code}, keys, {"area_keys": True}, "Chuck", {})
+        names = [c["name"] for z in state["zones"] for c in z["checks"]]
+        self.assertNotIn("Rescue Camille Payne", names)
+        state = build_state(set(), {code}, list(AREA_KEY_NAMES), {"area_keys": True}, "Chuck", {})
+        names = [c["name"] for z in state["zones"] for c in z["checks"]]
+        self.assertIn("Rescue Camille Payne", names)
+
+    def test_item_panel_lists_only_what_the_game_has(self):
+        from ..Tracker import build_state
+        state = build_state(set(), set(), ["Movie Poster Gate"], {"collectible_unlocks": {"poster": "Movie Poster Gate"}},
+                            "Chuck", {})
+        self.assertEqual(state["keys"], [])
+        self.assertEqual(state["unlocks"], [{"name": "Movie Poster Gate", "have": True}])
+
+
+class TestTrackerCollectibleGates(unittest.TestCase):
+    def test_gated_checks_wait_for_their_gate(self):
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        poster = location_table["Movie Poster: Tenderizers"].code
+        gift = location_table["Katey's Gift 1"].code
+        slot = {"collectible_unlocks": {"poster": "Movie Poster Gate", "gift": "Katey's Gift Gate"}}
+        state = build_state(set(), {poster, gift}, [], slot, "Chuck", {})
+        zone = next(z for z in state["zones"] if z["id"] == "royal_flush")
+        self.assertNotIn("Movie Poster: Tenderizers", [c["name"] for c in zone["checks"]])
+        self.assertIn("Waiting for the Movie Poster Gate", zone["notes"])
+        labels = [c["label"] for c in state["counters"]]
+        self.assertIn("Katey's gifts (waiting for the Katey's Gift Gate)", labels)
+        state = build_state(set(), {poster, gift}, ["Movie Poster Gate", "Katey's Gift Gate"], slot, "Chuck", {})
+        zone = next(z for z in state["zones"] if z["id"] == "royal_flush")
+        self.assertIn("Movie Poster: Tenderizers", [c["name"] for c in zone["checks"]])
+        self.assertNotIn("Waiting for the Movie Poster Gate", zone["notes"])
+        self.assertIn("Katey's gifts", [c["label"] for c in state["counters"]])
+
+    def test_locked_area_shows_no_pickups(self):
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        missing = {data.code for name, data in location_table.items() if data.category in ("spray", "zombrex")}
+        state = build_state(set(), missing, [], {"area_keys": True}, "Chuck", {})
+        for zone in state["zones"]:
+            if any(note.startswith("Locked") for note in zone["notes"]):
+                self.assertFalse([n for n in zone["notes"] if "Zombrex" in n], zone["id"])
+
+
+class TestTrackerCasesWaitForKeys(unittest.TestCase):
+    def test_case_checks_hidden_until_its_areas_open(self):
+        from ..Locations import location_table
+        from ..Tracker import build_state
+        case11 = location_table["Case 1-1: Big News"].code
+        state = build_state(set(), {case11}, [], {"area_keys": True, "case_gate_items": True}, "Chuck", {})
+        self.assertNotIn("Case 1-1: Big News", [c["name"] for z in state["zones"] for c in z["checks"]])
+        self.assertEqual(state["key_waits"][0]["case"], 1)
+        self.assertIn(state["key_waits"][0]["key"], ("South Plaza Key", "Americana Casino Key", "Fortune City Key"))
+        state = build_state(set(), {case11}, ["South Plaza Key", "Americana Casino Key", "Fortune City Key"],
+                            {"area_keys": True, "case_gate_items": True}, "Chuck", {})
+        self.assertIn("Case 1-1: Big News", [c["name"] for z in state["zones"] for c in z["checks"]])
+        self.assertNotIn(1, [w["case"] for w in state["key_waits"]])
+        self.assertEqual(build_state(set(), {case11}, [], {}, "Chuck", {})["key_waits"], [])

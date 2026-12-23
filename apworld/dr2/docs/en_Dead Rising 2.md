@@ -9,9 +9,13 @@ Items include Chuck's stat upgrades, the vehicle keys, cash, PP, Zombrex and tra
 are shuffled into the multiworld: each one opens the next case, and the clock waits just before a case that isn't
 open yet.
 
+Katey's gifts, movie posters and Zombrex posters also have a gate each: **Katey's Gift Gate**, **Movie Poster Gate**
+and **Zombrex Poster Gate**.
+
 ## What is the goal?
 
-Finish **The Facts**, or **Overtime** if you choose that goal.
+Finish **The Facts** or **Overtime**, or reach a number: **Savior** (survivors rescued) or **Psychopath
+Hunter** (psychopaths beaten).
 
 ## What does another world's item look like in Dead Rising 2?
 

@@ -6,6 +6,8 @@ The mission runs for the whole game and does nothing by itself. Each part of it 
 """
 import re
 
+from .Data import AREA_KEYS, JUMP_OFF_STATE, JUMP_ON_STATE, RESEARCH_CHUCK_STATES, STORY_DOORS, WARP_POINTS
+
 # Texts added to the game's text table for the Wrong Number trap (Data.GAME_TEXTS):
 AP_CALLER_TEXT = 88801   # "Mr. Archipelago"
 AP_CALL_LINES = [(88802, 88801),   # Mr. Archipelago: "Frank?"
@@ -81,6 +83,39 @@ def build():
         children.append(node("cMissionOnEvent", name + "_On", {"EventString": event}, [
             node("cMissionTimer", name, {"DeltaTimeSecondsRealTime": "0.5", "TriggerXTimes": "1"}),
         ]))
+
+    # Movie Poster Gate: the plugin runs "AP_PostersOff" after each area change until the gate arrives, then
+    # "AP_PosterOn_<poster>" for each poster not looked at yet. The spots themselves belong to the game's ComboPosters.
+    children.append(node("cMissionOnEvent", "AP_PostersOff", {"EventString": "AP_PostersOff"}, [
+        node("cMissionDisableTriggerVolume", f"AP_PosterOff_{p}", {"TriggerName": f"PosterUsed_{p}"}) for p in POSTERS]))
+    for p in POSTERS:
+        children.append(node("cMissionOnEvent", f"AP_PosterOn_{p}", {"EventString": f"AP_PosterOn_{p}"}, [
+            node("cMissionEnableTriggerVolume", f"AP_PosterEn_{p}", {"TriggerName": f"PosterUsed_{p}"})]))
+
+    # Area keys (an option): the plugin runs "AP_Lock_<n>" after each area change while key n is missing (never while
+    # Chuck is inside that area), and "AP_Unlock_<n>" once when it arrives. Doors are the levels' own trigger volumes.
+    # Doors the story switches itself are never switched back on here (an area with only those has no AP_Unlock).
+    for index, (_key, _level, _word, doors) in enumerate(AREA_KEYS.values()):
+        children.append(node("cMissionOnEvent", f"AP_Lock_{index}", {"EventString": f"AP_Lock_{index}"}, [
+            node("cMissionDisableTriggerVolume", f"AP_Lock{index}_{door}", {"TriggerName": door}) for door in doors]))
+        ours = [door for door in doors if door not in STORY_DOORS]
+        if ours:
+            children.append(node("cMissionOnEvent", f"AP_Unlock_{index}", {"EventString": f"AP_Unlock_{index}"}, [
+                node("cMissionEnableTriggerVolume", f"AP_Unlock{index}_{door}", {"TriggerName": door}) for door in ours]))
+
+    # Teleport: the plugin runs "AP_Warp_<n>" when the client's /warp asks for it (and Chuck may go).
+    for index, (_name, _area, level, arrival) in enumerate(WARP_POINTS):
+        children.append(node("cMissionOnEvent", f"AP_Warp_{index}", {"EventString": f"AP_Warp_{index}"}, [
+            node("cMissionLoadLevel", f"AP_WarpLoad_{index}", {"Level": level, "LevelSpawnPoint": arrival})]))
+    # Heavy Boots trap: "AP_JumpOff" starts it and "AP_JumpOn" (the story's "EnableJump") ends it.
+    children.append(node("cMissionOnEvent", "AP_JumpOff", {"EventString": "AP_JumpOff"}, [
+        node("cMissionSetChuckState", "AP_JumpOffSet", {"ChuckState": str(JUMP_OFF_STATE)})]))
+    children.append(node("cMissionOnEvent", "AP_JumpOn", {"EventString": "AP_JumpOn"}, [
+        node("cMissionSetChuckState", "AP_JumpOnSet", {"ChuckState": str(JUMP_ON_STATE)})]))
+    # Research aids for the next game session, run by hand ("fire AP_State_<n>").
+    for state in RESEARCH_CHUCK_STATES:
+        children.append(node("cMissionOnEvent", f"AP_State_{state}", {"EventString": f"AP_State_{state}"}, [
+            node("cMissionSetChuckState", f"AP_StateSet_{state}", {"ChuckState": str(state)})]))
 
     mission = node("cMissionDefinition", "AP_Bridge", {
         "Duration": "1209600", "ExplicitStart": "true", "MissionType": "12", "ShowInDebugMenu": "false",

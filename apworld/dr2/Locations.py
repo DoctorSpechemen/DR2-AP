@@ -45,7 +45,9 @@ def _build() -> Dict[str, LocData]:
     # The first four can be had during Case 1 (Roy's Mart and the hidden ones at Slot Ranch, Americana and Yucatan).
     # The rest lie in the Underground or are handed over by people met in later cases, so logic waits for those cases.
     for i in range(1, MAX_ZOMBREX_CHECKS + 1):
-        add(zombrex_location(i), "zombrex", {5: 2, 6: 3, 7: 4, 8: 5}.get(i, 0), i)
+        # The game has seven free doses (no pawnshop sells one here): five open early, the 6th is the Postman's
+        # (Case 4) and the 7th Sven's (Case 5, if he lives). "Zombrex Found 8" keeps its id but is never used.
+        add(zombrex_location(i), "zombrex", {5: 2, 6: 4, 7: 5, 8: 5}.get(i, 0), i)
     # Pawnshop gift boxes use the ids that were kept free for the pawnshops; the rest of them stay free.
     for i, (_zone, name, _prop, _item, _price) in enumerate(PAWNSHOP_BOXES, 1):
         add(name, "box", 0, i)

@@ -20,9 +20,9 @@ def main(data_path: str, out_path: str) -> None:
            "struct ApTextCheck { int text_id; const char* location; };",
            "struct ApSurvivor { const char* internal_name; const char* location; };",
            "struct ApItem { const char* name; int kind; int value; int progression; };", "",
-           "enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap, kApItemUpgrade, kApItemComboCard, kApItemMove, kApItemKey };",
-           "enum { kApTrapNaked = 1, kApTrapButterfingers, kApTrapAmbush, kApTrapWrongNumber, "
-           "kApTrapSickness };", ""]
+           "enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap, kApItemUpgrade, kApItemComboCard, kApItemMove, kApItemKey, kApItemUnlock, kApItemAreaKey };",
+           "enum { kApTrapNaked = 1, kApTrapAmbush = 3, kApTrapWrongNumber = 4, "  # 2 and 5 were dropped traps; saves keep owed traps by number
+           "kApTrapHeavyBoots = 6 };", ""]
 
     out.append("// Story cases in order. A case is finished once its own \"Completed\" and the next entry's \"Activated\" were seen.")
     out.append("static const ApTextCheck kApCases[] = {")
@@ -71,10 +71,12 @@ def main(data_path: str, out_path: str) -> None:
     out.append(f"static const int kApMaxKateyGifts = {d.MAX_KATEY_GIFTS};       // locations: \"Katey's Gift <n>\", n from 1")
     out.append(f"static const int kApMaxZombrexChecks = {d.MAX_ZOMBREX_CHECKS};     // locations: \"Zombrex Found <n>\", n from 1")
     out.append(f"static const int kApZombrexKeyItem = {d.ZOMBREX_KEY_ITEM_ID};")
+    out.append(f"static const int kApHeavyBootsSeconds = {d.HEAVY_BOOTS_SECONDS};")
     out.append("")
-    traps = {d.NAKED_TRAP: "kApTrapNaked", d.BUTTERFINGERS_TRAP: "kApTrapButterfingers", d.AMBUSH_TRAP: "kApTrapAmbush",
-             d.WRONG_NUMBER_TRAP: "kApTrapWrongNumber", d.SICKNESS_TRAP: "kApTrapSickness"}
-    assert set(traps) == set(d.TRAPS), "a trap was added to Data.py but not to gen_tables.py"
+    traps = {d.NAKED_TRAP: "kApTrapNaked", d.AMBUSH_TRAP: "kApTrapAmbush",
+             d.WRONG_NUMBER_TRAP: "kApTrapWrongNumber",
+             d.HEAVY_BOOTS_TRAP: "kApTrapHeavyBoots"}
+    assert set(traps) == set(d.TRAPS) | {d.HEAVY_BOOTS_TRAP}, "a trap was added to Data.py but not to gen_tables.py"
     def prog(name: str) -> int:
         return 1 if name in d.PROGRESSION_ITEMS else 0
 
@@ -99,6 +101,14 @@ def main(data_path: str, out_path: str) -> None:
         out.append(f"    {{ {c_string(name)}, kApItemComboCard, {number}, {prog(name)} }},   // value = the game's card number")
     for name, number in d.MOVE_ITEMS.items():
         out.append(f"    {{ {c_string(name)}, kApItemMove, {number}, {prog(name)} }},   // value = move number (text id less 2225)")
+    unlock_kinds = {"gift": 1, "poster": 2, "spray": 3}
+    assert set(unlock_kinds) == set(d.COLLECTIBLE_UNLOCKS), "a collectible unlock was added to Data.py but not to gen_tables.py"
+    for category, name in d.COLLECTIBLE_UNLOCKS.items():
+        out.append(f"    {{ {c_string(name)}, kApItemUnlock, {unlock_kinds[category]}, {prog(name)} }},   "
+                   f"// the client holds those checks; 1 gifts, 2 movie posters, 3 Zombrex posters")
+    for index, name in enumerate(d.AREA_KEY_NAMES):
+        out.append(f"    {{ {c_string(name)}, kApItemAreaKey, {index}, {prog(name)} }},   // value = index in kApAreaKeys")
+    out.append(f"    {{ {c_string(d.HEAVY_BOOTS_TRAP)}, kApItemTrap, kApTrapHeavyBoots, 0 }},")
     out.append("};")
     out.append("")
     out.append("// When each case runs out, in seconds on the game's clock: mission, what to call it, deadline.")
@@ -130,6 +140,54 @@ def main(data_path: str, out_path: str) -> None:
     out.append("static const struct { float x, y, z; } kApPawnshops[] = {")
     for zone, x, y, z in d.PAWNSHOP_PLACES:
         out.append(f"    {{ {x}f, {y}f, {z}f }},   // {zone}")
+    out.append("};")
+    out.append("")
+    out.append("// Area keys (an option). kApAreaKeys: each key (bit = index), the word its area's own files carry, and the")
+    out.append("// bridge mission's AP_Lock_<index> / AP_Unlock_<index>. kApAreas / kApAreaLinks: the city's areas and the doors")
+    out.append("// between them (key = the kApAreaKeys index that opens it, -1 never locked). kApCaseAreas: the areas (bits by")
+    out.append("// kApAreas index) each case's own missions use; a case waits until it can reach them all.")
+    out.append("// unlock: the bridge has an AP_Unlock_<index>; story_doors: some of its doors are left to the story.")
+    out.append("static const struct { const char* item; const char* word; bool unlock; bool story_doors; } kApAreaKeys[] = {")
+    key_index = {}
+    for index, (area, (key, _level, word, doors)) in enumerate(d.AREA_KEYS.items()):
+        key_index[area] = index
+        unlock = any(door not in d.STORY_DOORS for door in doors)
+        story = any(door in d.STORY_DOORS for door in doors)
+        out.append(f"    {{ {c_string(key)}, {c_string(word)}, {str(unlock).lower()}, {str(story).lower()} }},")
+    out.append("};")
+    out.append("// needs: keys an area needs beside its own (bits by kApAreaKeys index).")
+    out.append("static const struct { const char* name; int key; unsigned needs; } kApAreas[] = {")
+    key_names = [entry[0] for entry in d.AREA_KEYS.values()]
+    for area in d.AREAS:
+        needs = sum(1 << key_names.index(key) for key in d.AREA_NEEDS.get(area, ()))
+        out.append(f"    {{ {c_string(area)}, {key_index.get(area, -1)}, 0x{needs:02X} }},")
+    out.append("};")
+    out.append(f"static const int kApStartArea = {d.AREAS.index('safe_house')};")
+    out.append("static const struct { int a, b; } kApAreaLinks[] = {")
+    for a, b in d.AREA_LINKS:
+        out.append(f"    {{ {d.AREAS.index(a)}, {d.AREAS.index(b)} }},   // {a} - {b}")
+    out.append("};")
+    out.append("// The clock waits just before the end of the earliest of these not yet finished (see Data.py, CASE_ENDS).")
+    out.append("static const struct { const char* mission; int number; long long end; const char* label; } kApCaseEnds[] = {")
+    for mission, number, end, label in d.CASE_ENDS:
+        out.append(f"    {{ {c_string(mission)}, {number}, {end}, {c_string(label)} }},")
+    out.append("};")
+    out.append("static const struct { int number; unsigned areas; } kApCaseAreas[] = {")
+    for case, areas in sorted(d.CASE_AREAS.items()):
+        mask = sum(1 << d.AREAS.index(area) for area in areas)
+        out.append(f"    {{ {case}, 0x{mask:04X} }},")
+    out.append("};")
+    out.append(f"static const long long kApCase1Start = {d.CASE_1_START};")
+    out.append("")
+    out.append("// Teleport (the client's /warp n): each place's name, run as the bridge mission's AP_Warp_<n>; and the words of")
+    out.append("// the areas Chuck may warp from (never a boss fight, a rooftop or the TIR stage).")
+    out.append("static const char* const kApWarpNames[] = {")
+    for name, _area, _level, _arrival in d.WARP_POINTS:
+        out.append(f"    {c_string(name)},")
+    out.append("};")
+    out.append("static const char* const kApWarpFrom[] = {")
+    for word in d.WARP_FROM:
+        out.append(f"    {c_string(word)},")
     out.append("};")
     out.append("")
     out.append("// Where the Zombrex posters hang, in the game's world. The index is shared with the tracker.")

@@ -24,7 +24,7 @@ import typing
 import zlib
 
 from . import BridgeMission
-from .Data import BOX_TEXT_BASE, GAME_TEXTS, PAWNSHOP_BOXES
+from .Data import BOX_TEXT_BASE, GAME_TEXTS, PAWNSHOP_BOXES, basket_prices
 from .GameText import TEXT_FILE, read_table, write_texts
 
 DATA_FILE = os.path.join("data", "datafile.big")
@@ -96,10 +96,10 @@ SHOP_LINE = re.compile(rb'(cMissionPawnShopAddItem \w+\s*\{\s*Item = ")([^"]+)("
 GIFT_BASKET_LOOK = {b"AssetFilename": b"giftbox", b"MergedFilename": b"data/dynamicprops/Key_giftbasket"}
 
 
-def shop_missions(missions: bytes) -> bytes:
+def shop_missions(missions: bytes, basket_price_list: typing.Sequence[int]) -> bytes:
     """Every pawnshop line sells nothing (price 0), except the twenty items behind the gift baskets, which cost the
     basket's price on all four days, with no price rise."""
-    prices = {item.encode("ascii"): price for _zone, _name, _prop, item, price in PAWNSHOP_BOXES}
+    prices = {row[3].encode("ascii"): price for row, price in zip(PAWNSHOP_BOXES, basket_price_list)}
     priced = []
 
     def reprice(match):
@@ -129,37 +129,50 @@ def shop_items(items: bytes) -> bytes:
     return items
 
 
-def build_data(original: bytes) -> bytes:
-    """The patched datafile.big, made from the game's original one."""
+def build_data(original: bytes, prices: typing.Optional[typing.Sequence[int]] = None) -> bytes:
+    """The patched datafile.big, made from the game's original one, with the baskets at `prices` (normal if None)."""
+    prices = list(prices) if prices else basket_prices()
     missions = read_entry(original, "missions.txt")
     if BridgeMission.MARKER in missions:
         raise PatchError(f"{DATA_FILE}.original is already patched. Use Steam's \"Verify integrity of game files\", "
                          f"delete {DATA_FILE}.original, and start the client again.")
-    missions = shop_missions(BridgeMission.add_bridge(missions))
+    missions = shop_missions(BridgeMission.add_bridge(missions), prices)
     items = shop_items(read_entry(original, "items.txt"))
     return replace_entries(original, {"missions.txt": missions, "items.txt": items})
 
 
 # ------------------------------------------------------------------ setting up, checking, undoing
 
-def version() -> str:
-    """Changes whenever what the patch writes changes: a new bridge mission, new basket prices, new texts."""
-    inputs = repr((PATCH_FORMAT, BridgeMission.build(), PAWNSHOP_BOXES, sorted(GAME_TEXTS.items())))
+def version(prices: typing.Optional[typing.Sequence[int]] = None) -> str:
+    """Changes whenever what the patch writes changes: a new bridge mission, other basket prices, new texts."""
+    prices = list(prices) if prices else basket_prices()
+    inputs = repr((PATCH_FORMAT, BridgeMission.build(), PAWNSHOP_BOXES, prices, sorted(GAME_TEXTS.items())))
     return hashlib.sha1(inputs.encode("utf-8")).hexdigest()[:12]
 
 
-def _stamp(game_dir: str) -> str:
-    """What the stamp should say for the datafile.big in place now: the patch version, and that file's size and time."""
+def _stamp(game_dir: str, prices: typing.Sequence[int]) -> str:
+    """What the stamp should say for the datafile.big in place now: the patch version, that file's size and time,
+    and the basket prices it was made with."""
     info = os.stat(os.path.join(game_dir, DATA_FILE))
-    return f"{version()} {info.st_size} {info.st_mtime_ns}\n"
+    return f"{version(prices)} {info.st_size} {info.st_mtime_ns} {','.join(str(p) for p in prices)}\n"
 
 
-def is_patched(game_dir: str) -> bool:
+def patched_prices(game_dir: str) -> typing.Optional[typing.List[int]]:
+    """The basket prices the game is set up with, or None when it is not set up (or no longer: Steam put the game's
+    own files back, or a new version of the mod writes something else)."""
     try:
         with open(os.path.join(game_dir, STAMP_FILE), encoding="utf-8") as f:
-            return f.read() == _stamp(game_dir)
-    except OSError:
-        return False
+            text = f.read()
+        prices = [int(p) for p in text.split()[3].split(",")]
+        return prices if len(prices) == len(PAWNSHOP_BOXES) and text == _stamp(game_dir, prices) else None
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def is_patched(game_dir: str, prices: typing.Optional[typing.Sequence[int]] = None) -> bool:
+    """Set up at all (prices None), or set up with exactly these basket prices."""
+    current = patched_prices(game_dir)
+    return current is not None and (prices is None or current == list(prices))
 
 
 def _keep_original(path: str, is_mod_file: typing.Callable[[bytes], bool]) -> None:
@@ -171,22 +184,26 @@ def _keep_original(path: str, is_mod_file: typing.Callable[[bytes], bool]) -> No
         if is_mod_file(f.read()):
             raise PatchError(f"{os.path.basename(path)} was already changed by an older version of this mod, and its "
                              f"original is gone. Use Steam's \"Verify integrity of game files\", then start the client again.")
-    shutil.copy2(path, original)
+    # Copied under another name and renamed: a copy that stops part-way (disk full, a crash) must never be left
+    # behind as "the original", because every later patch and /unpatch is made from it.
+    shutil.copy2(path, original + ".tmp")
+    os.replace(original + ".tmp", original)
 
 
 DAMAGED = ("The game's data file could not be read. In Steam, right-click Dead Rising 2, Properties, Installed Files, "
            "\"Verify integrity of game files\", then start the client again.")
 
 
-def patch(game_dir: str) -> None:
-    """Sets the game up. The game must be closed. Raises PatchError (or OSError) when it cannot."""
+def patch(game_dir: str, prices: typing.Optional[typing.Sequence[int]] = None) -> None:
+    """Sets the game up, with the baskets at `prices` (normal if None). The game must be closed. Raises PatchError (or
+    OSError) when it cannot."""
     try:
-        _patch(game_dir)
+        _patch(game_dir, list(prices) if prices else basket_prices())
     except (struct.error, zlib.error, IndexError, KeyError, UnicodeDecodeError) as e:
         raise PatchError(DAMAGED) from e
 
 
-def _patch(game_dir: str) -> None:
+def _patch(game_dir: str, prices: typing.List[int]) -> None:
     data_path = os.path.join(game_dir, DATA_FILE)
     text_path = os.path.join(game_dir, TEXT_FILE)
     for path in (data_path, text_path):
@@ -195,13 +212,19 @@ def _patch(game_dir: str) -> None:
     _keep_original(data_path, lambda data: BridgeMission.MARKER in read_entry(data, "missions.txt"))
     _keep_original(text_path, lambda data: BOX_TEXT_BASE in read_table(data)[0])
     with open(data_path + ".original", "rb") as f:
-        built = build_data(f.read())
+        original = f.read()
+    # The archive says how long it is (at byte 8). A kept original that is shorter was cut off while it was copied;
+    # building from it would write an archive the game cannot read.
+    if len(original) < 24 or struct.unpack_from("<I", original, 8)[0] != len(original):
+        raise PatchError(f"{DATA_FILE}.original is damaged (it is not whole). Delete it, use Steam's \"Verify integrity "
+                         f"of game files\", and start the client again.")
+    built = build_data(original, prices)
     with open(data_path + ".tmp", "wb") as f:
         f.write(built)
     os.replace(data_path + ".tmp", data_path)
     write_texts(game_dir)
     with open(os.path.join(game_dir, STAMP_FILE), "w", encoding="utf-8") as f:
-        f.write(_stamp(game_dir))
+        f.write(_stamp(game_dir, prices))
 
 
 def restore(game_dir: str) -> int:

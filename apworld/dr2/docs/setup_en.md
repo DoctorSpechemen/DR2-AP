@@ -8,7 +8,8 @@
 
 ## Install
 
-1. Copy everything in the zip's `game` folder into your Dead Rising 2 folder. ClownDR2Fix is included.
+1. Copy everything in the zip's `game` folder into your Dead Rising 2 folder, including the `data` folder inside it.
+   ClownDR2Fix is included.
 2. Double-click `dr2.apworld` to install it.
 
 ## Play
@@ -35,17 +36,23 @@ Each multiworld gets its own save file, and your own saves are put away while yo
 - **Case gates:** six Progressive Case Gates are hidden in the multiworld. Each one opens the next case, and the
   clock stops just before a case that isn't open yet.
 - **No timers run out:** cases, survivors and psychopaths wait until you finish them. Survivors can still die.
+  If a case's own time is nearly up, the clock stops until you finish it.
 - **Stats come from items:** health, inventory slots, attack, speed and throw. Levelling up still teaches moves and
   combo cards.
-- **Pawnshops** sell gift baskets ($24,000 to $447,000) instead of their usual stock. Each label says whose item is
-  inside. The vehicle keys are items now.
-- **Katey** still needs Zombrex every morning between 7:00 and 8:00 AM.
+- **Pawnshops** sell gift baskets instead of their usual stock (price set in your YAML). Each label says whose item
+  is inside, and walking into a pawnshop hints all five. If you change seeds to one with other prices, close the
+  game once so the client can update them. The vehicle keys are items now.
+- **Katey** still needs Zombrex every morning between 7:00 and 8:00 AM. She takes gifts until Case 7 ends.
+- **Collectible gates:** Katey's gifts, movie posters and Zombrex posters found early count once their gate arrives.
+- **Area keys** (optional): locked areas open when their key arrives. Case 1 waits for three keys (the streets, South
+  Plaza, Americana), which are always early in your own world.
 
 ## Client commands
 
 | Command | What it does |
 |---|---|
 | `/tracker` | Open the tracker page in your browser |
+| `/warp <place>` | Teleport to an area you can reach (`/warp` lists them); not while survivors follow you |
 | `/gamedir <path>` | Set the game folder, if it isn't the usual Steam one |
 | `/saveswap [on\|off]` | Show where your saves are, or turn the save swap on or off |
 | `/deathlink [on\|off]` | Turn DeathLink on or off until the client closes |
@@ -57,10 +64,12 @@ Each multiworld gets its own save file, and your own saves are put away while yo
 ## If something goes wrong
 
 - **The client can't find the game:** type `/gamedir` followed by your Dead Rising 2 folder.
+- **Characters look like flat, solid colours:** the `data` folder from the zip's `game` folder wasn't copied. Copy the
+  whole `game` folder into the game again.
 - **The game won't start after installing:** install the Microsoft Visual C++ Redistributable (x86), which
   ClownDR2Fix needs.
-- **The client says the game's data file could not be read:** in Steam, verify the game's files, then open the client
-  again.
+- **The client says the game's data file is damaged or could not be read:** do what it says (usually: verify the
+  game's files in Steam), then open the client again.
 
 ## Known issues
 
@@ -70,5 +79,5 @@ Each multiworld gets its own save file, and your own saves are put away while yo
 
 ## Credits
 
-Controller support and fixes come from ClownDR2Fix by Tervel1337 and Clownacy (MIT), loaded through Ultimate ASI
-Loader by ThirteenAG (MIT).
+Controller support, fixes and improved shaders come from ClownDR2Fix by Tervel1337 and Clownacy (MIT), loaded through
+Ultimate ASI Loader by ThirteenAG (MIT). Both are included in the release.

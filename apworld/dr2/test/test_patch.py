@@ -69,16 +69,29 @@ class TestStampAndRestore(unittest.TestCase):
     def test_stamp_follows_version_and_file(self):
         self.assertFalse(Patch.is_patched(self.game))                  # no stamp yet
         with open(os.path.join(self.game, Patch.STAMP_FILE), "w", encoding="utf-8") as f:
-            f.write(Patch._stamp(self.game))
+            f.write(Patch._stamp(self.game, Patch.basket_prices()))
         self.assertTrue(Patch.is_patched(self.game))
         with open(os.path.join(self.game, Patch.DATA_FILE), "ab") as f:   # Steam put another file back
             f.write(b"!")
         self.assertFalse(Patch.is_patched(self.game))
         self.assertEqual(len(Patch.version()), 12)
 
+    def test_stamp_knows_the_prices(self):
+        normal, cheap = Patch.basket_prices(), Patch.basket_prices(25)
+        with open(os.path.join(self.game, Patch.STAMP_FILE), "w", encoding="utf-8") as f:
+            f.write(Patch._stamp(self.game, cheap))
+        self.assertEqual(Patch.patched_prices(self.game), cheap)
+        self.assertTrue(Patch.is_patched(self.game))                 # set up, whatever the prices
+        self.assertTrue(Patch.is_patched(self.game, cheap))
+        self.assertFalse(Patch.is_patched(self.game, normal))        # but not with these prices
+        self.assertNotEqual(Patch.version(cheap), Patch.version(normal))
+        with open(os.path.join(self.game, Patch.STAMP_FILE), "w", encoding="utf-8") as f:
+            f.write("abcdef 1 2\n")                                  # a stamp from 1.0 has no prices: patch again
+        self.assertIsNone(Patch.patched_prices(self.game))
+
     def test_restore_puts_originals_back(self):
         with open(os.path.join(self.game, Patch.STAMP_FILE), "w", encoding="utf-8") as f:
-            f.write(Patch._stamp(self.game))
+            f.write(Patch._stamp(self.game, Patch.basket_prices()))
         self.assertEqual(Patch.restore(self.game), 2)
         for path in (Patch.DATA_FILE, Patch.TEXT_FILE):
             with open(os.path.join(self.game, path), "rb") as f:

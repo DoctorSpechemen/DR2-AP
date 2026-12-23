@@ -3,20 +3,44 @@ from dataclasses import dataclass
 from Options import (Accessibility, Choice, DeathLink, DefaultOnToggle, OptionGroup, PerGameCommonOptions, ProgressionBalancing,
                      Range, Toggle)
 
-from .Data import (DEFAULT_KILL_MILESTONES, MAX_KILL_CHECKS, MAX_LEVEL_CHECKS, DEFAULT_LEVEL_CHECKS, DEFAULT_ZOMBREX_CHECKS, KILL_MILESTONES, MAX_LEVEL,
+from .Data import (DEFAULT_KILL_MILESTONES, MAX_KILL_CHECKS, MAX_LEVEL_CHECKS, DEFAULT_LEVEL_CHECKS, DEFAULT_ZOMBREX_CHECKS,
                    MAX_ZOMBREX_CHECKS, MAX_SPRAY_CHECKS, DEFAULT_SPRAY_CHECKS,
-                   HEALTH_UPGRADE, INVENTORY_SLOT, ATTACK_UPGRADE, SPEED_UPGRADE, THROW_UPGRADE, UPGRADE_POOL)
+                   HEALTH_UPGRADE, INVENTORY_SLOT, ATTACK_UPGRADE, SPEED_UPGRADE, THROW_UPGRADE, UPGRADE_POOL,
+                   MAX_SAVIOR_COUNT, DEFAULT_SAVIOR_COUNT,
+                   MAX_HUNTER_COUNT, DEFAULT_HUNTER_COUNT)
 
 
 class Goal(Choice):
     """What completes your game.
 
     The Facts: finish the story up to and including The Facts.
-    Overtime: also finish Overtime."""
+    Overtime: also finish Overtime.
+    Savior: rescue as many survivors as Survivors Needed says. Survivor checks are always on with this goal.
+    Psychopath Hunter: beat as many psychopaths as Psychopaths Needed says. Psychopath checks are always on."""
     display_name = "Goal"
     option_the_facts = 0
     option_overtime = 1
+    option_savior = 2
+    option_psychopath_hunter = 3
     default = 0
+
+
+class SurvivorsNeeded(Range):
+    """Only for the Savior goal: how many survivors you must bring back to the safe house. The city has 64, but
+    some will die or leave, so at most 54 can be asked for."""
+    display_name = "Survivors Needed"
+    range_start = 1
+    range_end = MAX_SAVIOR_COUNT
+    default = DEFAULT_SAVIOR_COUNT
+
+
+class PsychopathsNeeded(Range):
+    """Only for the Psychopath Hunter goal: how many psychopaths you must beat (of 11; Ted and Bibi can be
+    lost for good, so at most 9 can be asked for)."""
+    display_name = "Psychopaths Needed"
+    range_start = 1
+    range_end = MAX_HUNTER_COUNT
+    default = DEFAULT_HUNTER_COUNT
 
 
 class TimerMode(Choice):
@@ -41,7 +65,8 @@ class SurvivorsNeverExpire(DefaultOnToggle):
     """On: survivor and psychopath missions never time out (survivors can still die). New ones come up as you
     finish the ones you have.
     Off: missions expire as in the normal game, and psychopaths never hold an item a run needs.
-    WARNING: with this off, missed missions can only be redone by loading a save."""
+    WARNING: with this off, missed missions can only be redone by loading a save.
+    Always on for the Savior and Psychopath Hunter goals with Area Keys."""
     display_name = "Survivor Missions Never Expire"
 
 
@@ -66,8 +91,8 @@ class IncludeMoviePosters(DefaultOnToggle):
 
 
 class KillMilestones(Range):
-    """Zombie kill checks, at 50, 100, 250, 500, 750, 1,000, 1,500 and 2,000 kills. This is how many of them are in
-    the game; 0 turns them off."""
+    """Zombie kill checks, at 50, 100, 200, 400, 500 and 666 kills. This is how many of them are in the game; 0 turns
+    them off. They never hold an area key."""
     display_name = "Kill Milestone Checks"
     range_start = 0
     range_end = MAX_KILL_CHECKS
@@ -76,7 +101,7 @@ class KillMilestones(Range):
 
 class LevelChecks(Range):
     """Level-up checks, starting at level 2 (up to 49, which means reaching level 50). 0 turns them off.
-    Level-ups past the 25th never hold an item a run needs.
+    Past level 14 they never hold an area key, and past the 25th they never hold an item a run needs.
     WARNING: one playthrough usually ends in the 30s, so checks past about level 35 may never be reached."""
     display_name = "Level-Up Checks"
     range_start = 0
@@ -86,7 +111,7 @@ class LevelChecks(Range):
 
 class ZombrexChecks(Range):
     """Checks for the first Zombrex doses you pick up in the world or are handed by the game. Zombrex bought in a
-    pawnshop does not count. 0 turns them off."""
+    pawnshop does not count. The game has 7 (8 counts as 7). 0 turns them off."""
     display_name = "Zombrex Checks"
     range_start = 0
     range_end = MAX_ZOMBREX_CHECKS
@@ -102,11 +127,38 @@ class ZombrexPosterChecks(Range):
     default = DEFAULT_SPRAY_CHECKS
 
 
+class AreaKeys(Toggle):
+    """The streets (Fortune Park, Silver Strip, Platinum Strip), South Plaza, Americana Casino, Palisades Mall,
+    Atlantica Casino, Yucatan Casino, Slot Ranch (with the Food Court) and the Underground stay locked until their key
+    arrives. A case waits until it can reach its areas, like for its gate; Case 1's three keys (the streets, South Plaza
+    and Americana) are always early in your own world. Turns Case Gate Items on."""
+    display_name = "Area Keys"
+
+
+class CollectibleUnlocks(DefaultOnToggle):
+    """Katey's gifts, movie posters and Zombrex posters each get a gate item. Anything found early counts once its gate
+    arrives."""
+    display_name = "Collectible Unlocks"
+
+
 class PawnshopGiftBoxes(DefaultOnToggle):
     """The four pawnshops sell twenty gift baskets (five each, $24,000 to $447,000) in place of their usual stock.
     On: buying a basket the first time is a check. Baskets never hold an item a run needs.
     Off: the baskets are still sold, but each one is just the weapon it is named after."""
     display_name = "Pawnshop Gift Baskets"
+
+
+class GiftBasketPrices(Range):
+    """The gift baskets' prices, in percent of normal ($24,000 to $447,000 at 100)."""
+    display_name = "Gift Basket Price %"
+    range_start = 10
+    range_end = 200
+    default = 100
+
+
+class GiftBasketHints(DefaultOnToggle):
+    """Walking into a pawnshop hints what its five gift baskets hold, like the shops in other games."""
+    display_name = "Gift Basket Hints"
 
 
 class LevelUpStats(Toggle):
@@ -161,13 +213,13 @@ class ThrowUpgrades(Range):
 
 class ComboCardsAsItems(Toggle):
     """Each of the 50 combo cards becomes an item, and levelling up and movie posters stop teaching them.
-    Cards Chuck already has are kept. EXPERIMENTAL."""
+    Cards Chuck already has are kept."""
     display_name = "Combo Cards As Items"
 
 
 class MovesAsItems(Toggle):
     """Each of Chuck's 15 fighting moves becomes an item, and levelling up stops teaching them.
-    Moves Chuck already knows are kept. EXPERIMENTAL."""
+    Moves Chuck already knows are kept."""
     display_name = "Moves As Items"
 
 
@@ -195,6 +247,15 @@ class AmbushTrapWeight(Range):
     default = 10
 
 
+class HeavyBootsTrapWeight(Range):
+    """How often the heavy boots trap is picked: Chuck can't jump for a while. New in 1.1 and still being finished,
+    so it is off (0) for now."""
+    display_name = "Heavy Boots Trap Weight"
+    range_start = 0
+    range_end = 100
+    default = 0
+
+
 class WrongNumberTrapWeight(Range):
     """How often the wrong number trap is picked: the phone rings, and it is not for you."""
     display_name = "Wrong Number Trap Weight"
@@ -206,6 +267,8 @@ class WrongNumberTrapWeight(Range):
 @dataclass
 class DR2Options(PerGameCommonOptions):
     goal: Goal
+    survivors_needed: SurvivorsNeeded
+    psychopaths_needed: PsychopathsNeeded
     timer_mode: TimerMode
     case_gate_items: CaseGateItems
     survivors_never_expire: SurvivorsNeverExpire
@@ -217,7 +280,11 @@ class DR2Options(PerGameCommonOptions):
     level_checks: LevelChecks
     zombrex_checks: ZombrexChecks
     zombrex_poster_checks: ZombrexPosterChecks
+    collectible_unlocks: CollectibleUnlocks
+    area_keys: AreaKeys
     pawnshop_gift_boxes: PawnshopGiftBoxes
+    gift_basket_prices: GiftBasketPrices
+    gift_basket_hints: GiftBasketHints
     level_up_stats: LevelUpStats
     health_upgrades: HealthUpgrades
     inventory_slots: InventorySlots
@@ -230,16 +297,19 @@ class DR2Options(PerGameCommonOptions):
     naked_trap_weight: NakedTrapWeight
     ambush_trap_weight: AmbushTrapWeight
     wrong_number_trap_weight: WrongNumberTrapWeight
+    heavy_boots_trap_weight: HeavyBootsTrapWeight
     death_link: DeathLink
 
 
 # Sections of the template YAML and the WebHost options page. Options not listed here land in "Game Options".
 dr2_option_groups = [
-    OptionGroup("Game Options", [Goal, TimerMode, CaseGateItems, SurvivorsNeverExpire, ProgressionBalancing, Accessibility]),
+    OptionGroup("Game Options", [Goal, SurvivorsNeeded, PsychopathsNeeded, TimerMode, CaseGateItems, AreaKeys, SurvivorsNeverExpire, ProgressionBalancing, Accessibility]),
     OptionGroup("Checks", [IncludePsychopaths, IncludeSurvivors, IncludeKateyGifts, IncludeMoviePosters, KillMilestones,
-                           LevelChecks, ZombrexChecks, ZombrexPosterChecks, PawnshopGiftBoxes]),
+                           LevelChecks, ZombrexChecks, ZombrexPosterChecks, CollectibleUnlocks, PawnshopGiftBoxes,
+                           GiftBasketPrices, GiftBasketHints]),
     OptionGroup("Items", [LevelUpStats, HealthUpgrades, InventorySlots, AttackUpgrades, SpeedUpgrades, ThrowUpgrades,
                           ComboCardsAsItems, MovesAsItems]),
-    OptionGroup("Traps", [TrapPercentage, NakedTrapWeight, AmbushTrapWeight, WrongNumberTrapWeight]),
+    OptionGroup("Traps", [TrapPercentage, NakedTrapWeight, AmbushTrapWeight, WrongNumberTrapWeight,
+                                    HeavyBootsTrapWeight]),
     OptionGroup("Multiplayer", [DeathLink]),
 ]

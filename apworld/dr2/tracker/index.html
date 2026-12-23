@@ -23,6 +23,12 @@ section { padding: 18px 20px; display: flex; flex-direction: column; gap: 16px; 
 h2 { margin: 0; font-size: 16px; color: var(--dim); }
 .group { display: flex; flex-direction: column; gap: 10px; }
 .gates { display: flex; gap: 6px; }
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 13px; }
+.key { display: flex; align-items: center; gap: 8px; color: var(--dim); min-width: 0; }
+.key span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.key i { flex: none; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #5A5A5A; }
+.key.on { color: var(--txt); }
+.key.on i { background: var(--y); border-color: var(--y); }
 .gate { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 20px; border: 1px solid #5A5A5A; color: #8C8C8C; }
 .gate.on { background: var(--o); border-color: var(--o); color: #1A0D00; }
 .gaterow { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--dim); padding: 3px 0; border-bottom: 1px solid var(--line); }
@@ -100,6 +106,7 @@ h2 { margin: 0; font-size: 16px; color: var(--dim); }
 <main>
 <section id="left">
 <div class="group"><h2 class="hud">Case gates</h2><div class="gates" id="gates"></div><div class="note" id="gatenote" hidden>Case gates are off in this game.</div><div class="group" id="gaterows" style="gap: 4px"></div></div>
+<div class="group" id="keygroup" hidden><h2 class="hud">Keys and gates</h2><div class="keys" id="keys"></div></div>
 <div class="group"><h2 class="hud">Chuck's stats</h2><div class="group" id="stats" style="gap: 9px"></div><div class="note" id="statnote" hidden>Waiting for the game.</div></div>
 <div class="rule"></div>
 <div class="group" id="countgroup" style="gap: 12px"><h2 class="hud">Counted checks</h2><div class="group" id="counters" style="gap: 12px"></div></div>
@@ -136,17 +143,29 @@ function count(zone) { var c = { open: 0, done: 0, locked: 0 }; zone.checks.forE
 function kind(c) { return c.open ? "open" : (c.locked ? "locked" : "done"); }
 function choose(id) { selected = id; following = !!(state && state.area && state.area === id); render(); }
 function render() {
-  var s = state; if (!s) return;
+  var s = state; if (!s || !s.zones) return;
   document.getElementById("status").textContent = s.connected ? ("Connected as " + s.slot + " · " + s.checked + " / " + s.total + " checks") : "Not connected to a multiworld";
   var gates = document.getElementById("gates"); gates.textContent = "";
   for (var g = 2; g <= 7; g++) { var b = el("span", "hud gate" + (s.gates[g] ? " on" : ""), String(g)); b.title = "Case " + g + (s.gates[g] ? " open" : " not open yet"); gates.appendChild(b); }
   document.getElementById("gatenote").hidden = !s.connected || s.gates_on;
+  var keyItems = (s.keys || []).concat(s.unlocks || []), keys = document.getElementById("keys"); keys.textContent = "";
+  keyItems.forEach(function (k) {
+    var row = el("div", "key" + (k.have ? " on" : "")); row.title = k.name + (k.have ? ": received" : ": not received yet");
+    row.appendChild(el("i", "")); row.appendChild(el("span", "", k.name.replace(/ Key$/, ""))); keys.appendChild(row);
+  });
+  document.getElementById("keygroup").hidden = !keyItems.length;
   var rows = document.getElementById("gaterows"); rows.textContent = "";
   if (s.gates_on) (s.gate_rows || []).forEach(function (r) {
     if (r.got || !r.waiting) return;
     var line = el("div", "gaterow" + (r.case === s.next_gate ? " next" : ""));
     line.appendChild(el("span", "gatename", r.item));
     line.appendChild(el("span", "gatecount", r.waiting + (r.waiting === 1 ? " check" : " checks") + (r.case === s.next_gate ? " · next gate" : "")));
+    rows.appendChild(line);
+  });
+  (s.key_waits || []).forEach(function (w) {
+    var line = el("div", "gaterow");
+    line.appendChild(el("span", "gatename", "Case " + w.case));
+    line.appendChild(el("span", "gatecount", "waits for " + (/Key$/.test(w.key) ? "the " : "") + w.key));
     rows.appendChild(line);
   });
   var stats = document.getElementById("stats"); stats.textContent = "";

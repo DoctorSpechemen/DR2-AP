@@ -12,7 +12,8 @@ import time
 import typing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .Data import CASE_GATE_ITEMS, PROGRESSIVE_GATE, PAWNSHOP_BOXES, SPRAY_POSTER_PLACES
+from .Data import (AREA_KEYS, AREA_KEY_NAMES, CASE_AREAS, CASE_GATE_ITEMS, COLLECTIBLE_UNLOCKS, PROGRESSIVE_GATE, PAWNSHOP_BOXES,
+                   SPRAY_POSTER_PLACES, ZONE_AREAS, LOCATION_AREAS, open_areas)
 from .Locations import location_table
 from .TrackerData import LEVEL_ZONES, LOCATION_ZONES, ZONES
 
@@ -24,7 +25,7 @@ COUNTERS = [("kills", "Kill milestones"), ("level", "Levels reached"), ("zombrex
             ("gift", "Katey's gifts"), ("spray", "Zombrex posters sprayed"), ("poster", "Movie posters"),
             ("box", "Pawnshop gift baskets")]
 STAT_KEYS = ("health", "slots", "attack", "speed", "throw")
-GOAL_NAMES = {0: "The Facts", 1: "Overtime"}
+GOAL_NAMES = {0: "The Facts", 1: "Overtime", 2: "Savior", 3: "Psychopath Hunter"}
 PAGE_FILES = {"/": ("tracker/index.html", "text/html; charset=utf-8"),
               "/index.html": ("tracker/index.html", "text/html; charset=utf-8"),
               "/map.jpg": ("tracker/map.jpg", "image/jpeg"),
@@ -81,12 +82,16 @@ LEVEL_WORDS = [("safehouse", "safe_house"), ("royal", "royal_flush"), ("american
                ("underground", "underground"), ("hotel", "hotel")]
 
 
+# Levels that hold more than one zone, by the plugin's name for them: where Chuck stands picks the zone.
+NAMED_LEVELS = {"fortune": "LEVEL_FORTUNE_EXTERIOR", "slot_ranch": "LEVEL_FOOD_BARN"}
+
+
 def area_of(live: typing.Dict[str, str]) -> typing.Optional[str]:
     named = live.get("level", "")
     for word, zone_id in LEVEL_WORDS:
         if named.startswith(word):
             return zone_id
-    level = live.get("area", "")
+    level = live.get("area", "") or NAMED_LEVELS.get(named, "")
     zone = LEVEL_ZONES.get(level)
     try:
         x, z = (float(v) for v in live.get("pos", "").split())
@@ -118,6 +123,25 @@ def build_state(done: typing.Set[int], missing: typing.Set[int], item_names: typ
     gates_on = bool(slot_data.get("case_gate_items", False))
     copies = sum(1 for name in item_names if name == PROGRESSIVE_GATE)   # each copy opens the next case
     gates = {case: name in item_names or copies >= case - 1 for case, name in CASE_GATE_ITEMS.items()}
+    # Area keys (an option): a zone out of reach is locked; its checks are counted, not listed. Out of reach means
+    # its own key has not arrived, or the only ways in go through areas that are still locked.
+    keys_on = bool(slot_data.get("area_keys", False))
+    reach = open_areas(key for key in AREA_KEY_NAMES if key in item_names) if keys_on else None
+    case_open = {case: (not gates_on or case < 2 or gates[case]) and (not keys_on or set(CASE_AREAS.get(case, [])) <= reach)
+                 for case in range(1, max(CASE_AREAS) + 1)}
+    locked_zones: typing.Dict[str, str] = {}
+    for zone, area in ZONE_AREAS.items():
+        if keys_on and area not in reach:
+            key = AREA_KEYS[area][0] if area in AREA_KEYS else None
+            locked_zones[zone] = f"Locked until the {key} arrives" if key and key not in item_names \
+                else "Locked: the way in is through an area that is still locked"
+    # The key and gate items this game has, for the item panel.
+    keys = [{"name": key, "have": key in item_names} for key in AREA_KEY_NAMES] if keys_on else []
+    unlocks = [{"name": name, "have": name in item_names}
+               for category, name in COLLECTIBLE_UNLOCKS.items() if category in (slot_data.get("collectible_unlocks") or {})]
+    # Collectible gates (an option): checks of a kind whose gate has not arrived are counted, not listed.
+    gate_missing = {category: name for category, name in (slot_data.get("collectible_unlocks") or {}).items()
+                    if name not in item_names}
 
     # Movie posters open once Case 1-1 has begun: the plugin says so in its live file ("posters_open"); without
     # that line (no game running, or an older plugin) they count as open, and a finished Case 1-1 settles it.
@@ -126,7 +150,12 @@ def build_state(done: typing.Set[int], missing: typing.Set[int], item_names: typ
 
     checks: typing.Dict[str, list] = {zone_id: [] for zone_id, _name, _x, _y in ZONES}
     hidden = {zone_id: 0 for zone_id, _name, _x, _y in ZONES}
+    gated: typing.Dict[str, typing.Set[str]] = {zone_id: set() for zone_id, _name, _x, _y in ZONES}
     tallies = {category: [0, 0] for category, _label in COUNTERS}
+    prices = dict(BOX_PRICES)   # this multiworld's prices (Gift Basket Price %), when it sends them
+    seed_prices = slot_data.get("gift_basket_prices")
+    if isinstance(seed_prices, list) and len(seed_prices) == len(PAWNSHOP_BOXES):
+        prices = {row[1]: int(price) for row, price in zip(PAWNSHOP_BOXES, seed_prices)}
     for name, data in location_table.items():
         if data.code not in every:
             continue
@@ -136,14 +165,22 @@ def build_state(done: typing.Set[int], missing: typing.Set[int], item_names: typ
         zone_id = LOCATION_ZONES.get(name) or POSTER_ZONES.get(name) or BOX_ZONES.get(name)
         if zone_id is None:
             continue
-        shown = f"{name} (${BOX_PRICES[name]:,})" if name in BOX_PRICES else name   # a gift basket is listed with its price
+        shown = f"{name} (${prices[name]:,})" if name in prices else name   # a gift basket is listed with its price
         if data.code in done:
             checks[zone_id].append({"name": shown, "state": "done", "kind": data.category})
             continue
         # What cannot be done yet is not listed, only counted: a later case's checks while its gate item is
         # missing, and movie posters before Case 1-1.
-        needed = [case for case in range(2, data.band + 1) if not gates[case]] if gates_on else []
-        if needed or (data.category == "poster" and not posters_open):
+        # A case is open once its gate item is in and, with area keys, every area its missions use can be reached
+        # (the game holds its clock until then). Movie posters belong to Case 1, and so do gifts with area keys.
+        band = data.band or (1 if data.category == "poster" or (data.category == "gift" and keys_on) else 0)
+        needed = [case for case in range(1, band + 1) if not case_open[case]]
+        own_areas = set(LOCATION_AREAS.get(name, []))   # a check whose mission reaches past its zone (the Paynes' feud)
+        area_locked = keys_on and not own_areas <= reach
+        if data.category in gate_missing and not (needed or area_locked or zone_id in locked_zones):
+            hidden[zone_id] += 1
+            gated[zone_id].add(gate_missing[data.category])
+        elif needed or area_locked or zone_id in locked_zones or (data.category == "poster" and not posters_open):
             hidden[zone_id] += 1
         else:
             checks[zone_id].append({"name": shown, "state": "open", "kind": data.category})
@@ -154,14 +191,23 @@ def build_state(done: typing.Set[int], missing: typing.Set[int], item_names: typ
     if "sprayed" in live:
         sprayed = {int(part) for part in live["sprayed"].split(",") if part.strip().isdigit()}
     notes: typing.Dict[str, list] = {zone_id: [] for zone_id, _name, _x, _y in ZONES}
+    for zone_id, text in locked_zones.items():
+        notes[zone_id].append(text)
     spray_got, spray_total = tallies["spray"]
     zombrex_got, zombrex_total = tallies["zombrex"]
+    for zone_id, gate_names in gated.items():
+        for gate_name in sorted(gate_names):
+            notes[zone_id].append(f"Waiting for the {gate_name}")
     for zone_id in notes:
+        if zone_id in locked_zones:   # nothing to pick up or spray in a locked area
+            continue
         if zone_id in ZOMBREX_SPOTS and zombrex_got < zombrex_total:
             place = ZOMBREX_SPOTS[zone_id]
             notes[zone_id].append("Zombrex pickup here" + (f" ({place})" if place != "hidden" else " (hidden in the area)"))
         here = [index for index, place in enumerate(SPRAY_POSTER_PLACES) if place[0] == zone_id]
-        if here and spray_got < spray_total:
+        if here and spray_got < spray_total and "spray" in gate_missing:
+            notes[zone_id].append(f"Zombrex posters here: waiting for the {gate_missing['spray']}")
+        elif here and spray_got < spray_total:
             count = len(here)
             if sprayed is None:       # the plugin has not said which ones are done (no game, or an older plugin)
                 notes[zone_id].append(f"{count} Zombrex poster{'s' if count != 1 else ''} to spray here"
@@ -180,26 +226,51 @@ def build_state(done: typing.Set[int], missing: typing.Set[int], item_names: typ
                 waiting[data.band] += 1
     gate_rows = [{"case": case, "item": f"Case {case}", "got": gates[case], "waiting": waiting[case]} for case in CASE_GATE_ITEMS]
     next_gate = next((row["case"] for row in gate_rows if not row["got"]), None) if gates_on else None
+    # With area keys a case also waits until it can reach its areas: the key each such case is still waiting for.
+    key_waits = []
+    for case in sorted(CASE_AREAS) if keys_on else ():
+        blocked = [area for area in CASE_AREAS[case] if area not in reach]
+        if blocked and (case < 2 or not gates_on or gates[case]):
+            wanted = next((AREA_KEYS[area][0] for area in blocked if area in AREA_KEYS and AREA_KEYS[area][0] not in item_names), None)
+            key_waits.append({"case": case, "key": wanted or "a key that opens the way"})
 
     return {
         "gate_rows": gate_rows,
         "next_gate": next_gate,
+        "key_waits": key_waits,
         "connected": connected,
         "slot": slot_name,
         "checked": len(done & every),
         "total": len(every),
-        "goal": GOAL_NAMES.get(slot_data.get("goal", 0), "The Facts"),
+        "goal": goal_text(slot_data, done, live),
         "timer": str(slot_data.get("timer_mode", "vanilla")),
         "gates_on": gates_on,
         "gates": gates,
+        "keys": keys,
+        "unlocks": unlocks,
         "stats": stats_of(live),
         "area": area_of(live),
-        "counters": [{"label": label, "got": tallies[category][0], "total": tallies[category][1]}
+        "counters": [{"label": label + (f" (waiting for the {gate_missing[category]})" if category in gate_missing else ""),
+                      "got": tallies[category][0], "total": tallies[category][1]}
                      for category, label in COUNTERS if tallies[category][1]],
         "zones": [{"id": zone_id, "name": name, "x": x, "y": y, "checks": checks[zone_id], "notes": notes[zone_id],
                    "hidden": hidden[zone_id]} for zone_id, name, x, y in ZONES],
         "feed": list(feed)[-FEED_LENGTH:],
     }
+
+
+def goal_text(slot_data: typing.Dict[str, typing.Any], done: typing.Set[int], live: typing.Dict[str, str] = None) -> str:
+    """The goal's name, and for the counted goals how far along it is."""
+    goal = slot_data.get("goal", 0)
+
+    def count(category: str) -> int:
+        return sum(1 for data in location_table.values() if data.category == category and data.code in done)
+
+    if goal == 2:
+        return f"Savior ({count('survivor')} of {slot_data.get('survivors_needed', 40)} rescued)"
+    if goal == 3:
+        return f"Psychopath Hunter ({count('psychopath')} of {slot_data.get('psychopaths_needed', 8)} beaten)"
+    return GOAL_NAMES.get(goal, "The Facts")
 
 
 def find_logo(game_dir: str) -> typing.Optional[str]:
