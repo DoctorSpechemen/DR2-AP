@@ -84,6 +84,7 @@
 #include <tlhelp32.h>
 #include <d3d9.h>
 #include <mmsystem.h>
+#include <share.h>   // _SH_DENYNO, for files the client reads while the plugin writes
 
 #include <Zydis.h>
 #include <safetyhook.hpp>
@@ -230,6 +231,52 @@ static void ScanAll(uint32_t low, uint32_t high) {
             break; // Wrapped around the top of the address space.
         address = next;
     }
+}
+
+// The same search for one exact value into the caller's own list, touching none of the shared results above: for
+// code that runs on the game's main thread (the time-out hook) while the plugin's own thread may be searching.
+static void ScanRegionInto(uintptr_t start, size_t size, uint32_t wanted, uint32_t* found, size_t capacity, size_t* count) {
+    __try {
+        const uint32_t* cursor = reinterpret_cast<const uint32_t*>(start);
+        const uint32_t* const end = cursor + size / sizeof(uint32_t);
+
+        for (; cursor < end && *count < capacity; ++cursor) {
+            if (*cursor == wanted)
+                found[(*count)++] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(cursor));
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        // The region went away while we were reading it; keep what we found.
+    }
+}
+
+static size_t ScanAllInto(uint32_t wanted, uint32_t* found, size_t capacity) {
+    size_t count = 0;
+
+    SYSTEM_INFO system_info;
+    GetSystemInfo(&system_info);
+    uintptr_t address = reinterpret_cast<uintptr_t>(system_info.lpMinimumApplicationAddress);
+    const uintptr_t maximum = reinterpret_cast<uintptr_t>(system_info.lpMaximumApplicationAddress);
+    const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
+    MEMORY_BASIC_INFORMATION info;
+    while (count < capacity && address < maximum && VirtualQuery(reinterpret_cast<LPCVOID>(address), &info, sizeof(info)) == sizeof(info)) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        const size_t size = info.RegionSize;
+        const uintptr_t allocation_base = reinterpret_cast<uintptr_t>(info.AllocationBase);
+
+        // Memory the game can write to, and never the plugin's own.
+        if (info.State == MEM_COMMIT && (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0 && (info.Protect & writable) != 0
+            && allocation_base != reinterpret_cast<uintptr_t>(g_results) && allocation_base != reinterpret_cast<uintptr_t>(g_result_values)
+            && allocation_base != g_self_base)
+            ScanRegionInto(base, size, wanted, found, capacity, &count);
+
+        const uintptr_t next = base + size;
+        if (next <= address)
+            break; // Wrapped around the top of the address space.
+        address = next;
+    }
+    return count;
 }
 
 
@@ -589,13 +636,16 @@ struct PendingCall {
 };
 
 static PendingCall g_pending_call;
-static volatile LONG g_pending_state; // 0 = nothing waiting, 1 = waiting to run, 2 = finished
+static volatile LONG g_pending_state; // 0 = nothing waiting, 1 = waiting to run, 3 = running, 2 = finished
 static volatile LONG g_calls_in_progress;
+
+static void ApClockFrame();   // Ap.inc: keeps a jump of the game's clock from passing the point where it has to wait
 
 static double __cdecl TickHook(LARGE_INTEGER tick) {
     InterlockedIncrement(&g_calls_in_progress);
+    ApClockFrame();
 
-    if (g_pending_state == 1) {
+    if (InterlockedCompareExchange(&g_pending_state, 3, 1) == 1) {   // claim it, so a give-up cannot cancel it now
         g_pending_call.succeeded = CallGameFunction(g_pending_call.function, g_pending_call.ecx_value, g_pending_call.edx_value, g_pending_call.arguments, g_pending_call.argument_count, &g_pending_call.result);
         InterlockedExchange(&g_pending_state, 2);
     }
@@ -748,11 +798,14 @@ static bool CallOnMainThread(uintptr_t function, uint32_t ecx_value, uint32_t ed
         Sleep(10);
     }
 
-    // Give up, but only if the main thread has not started on it.
+    // Give up, but only if the main thread has not started on it. If it has (or just finished), wait for it and
+    // report what it did: saying "not done" about a call that ran would hand the item out a second time.
     if (InterlockedCompareExchange(&g_pending_state, 0, 1) != 1) {
         while (g_pending_state != 2)
             Sleep(10);
         InterlockedExchange(&g_pending_state, 0);
+        *result_out = g_pending_call.result;
+        return g_pending_call.succeeded;
     }
     Log("the main thread did not pick the call up within 3 seconds (is the game paused or loading?)");
     return false;

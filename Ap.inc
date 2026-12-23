@@ -259,7 +259,7 @@ static uint32_t ApFindScriptNode(const char* name) {
 }
 
 // Runs every action under the named script part. Returns false if it could not be done right now.
-static bool ApFireScriptNode(const char* name) {
+static bool ApFireScriptNode(const char* name, bool quiet = false) {
     const uint32_t node = ApFindScriptNode(name);
     if (node == 0)
         return false;
@@ -288,7 +288,8 @@ static bool ApFireScriptNode(const char* name) {
     if (!CallOnMainThread(g_exe_start + kRunChildrenFunction, node, 0, arguments, 4, &result))
         return false;
 
-    Log("AP: ran script part \"%s\"", name);
+    if (!quiet)
+        Log("AP: ran script part \"%s\"", name);
     return true;
 }
 
@@ -314,8 +315,96 @@ static void ApIndexTree(uint32_t node, int depth) {
 
 static void ApSendLine(const std::string& line);
 static void ApToast(const std::string& title, const std::string& text, int style = kToastNormal);
+static void ApStateSet(const std::string& key, long long value);
 static bool g_ap_option_gifts = true;
 static bool g_ap_option_posters = true;
+
+// Collectible gates (1.1), by the kinds the unlock items name: 1 Katey's gifts, 2 movie posters, 3 Zombrex posters.
+// g_ap_gated: this seed has that gate. g_ap_gate_in: the gate item has arrived (from the items list, every tick).
+static bool g_ap_gated[4];
+static bool g_ap_gate_in[4];
+static volatile LONG g_ap_warp_wanted = -1;   // the client's /warp: the place asked for (-1 none), done next tick
+static DWORD g_ap_warp_asked_at;              // when it was asked for
+
+// Area keys (an option, 1.1): which keys have arrived (bits by kApAreaKeys index, from the items list every tick).
+static bool g_ap_option_area_keys = false;
+static unsigned g_ap_keys_in;
+
+// The areas Chuck can reach from the safe house with the keys in hand (bits by kApAreas index).
+static unsigned ApOpenAreas(unsigned keys) {
+    const int count = static_cast<int>(sizeof(kApAreas) / sizeof(kApAreas[0]));
+    unsigned reached = 1u << kApStartArea;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const auto& link : kApAreaLinks) {
+            for (int side = 0; side < 2; ++side) {
+                const int from = side ? link.b : link.a, to = side ? link.a : link.b;
+                if (!(reached & (1u << from)) || (reached & (1u << to)) || to >= count)
+                    continue;
+                if (kApAreas[to].key >= 0 && !(keys & (1u << kApAreas[to].key)))
+                    continue;
+                if (kApAreas[to].needs & ~keys)   // keys it needs beside its own (South Plaza: all of Case 1's)
+                    continue;
+                reached |= 1u << to;
+                grew = true;
+            }
+        }
+    }
+    return reached;
+}
+
+// What Case <number> still waits for among the area keys: "" when nothing (or no Area Keys option), else the first
+// missing key of an area it uses, or a plain description when its keys are in but the way there is still locked.
+static std::string ApCaseKeyWanted(int number) {
+    if (!g_ap_option_area_keys)
+        return "";
+    for (const auto& entry : kApCaseAreas) {
+        if (entry.number != number)
+            continue;
+        const unsigned blocked = entry.areas & ~ApOpenAreas(g_ap_keys_in);
+        if (!blocked)
+            return "";
+        for (int i = 0; i < 32; ++i)
+            if ((blocked & (1u << i)) && kApAreas[i].key >= 0 && !(g_ap_keys_in & (1u << kApAreas[i].key)))
+                return kApAreaKeys[kApAreas[i].key].item;
+        return "a key that opens the way";
+    }
+    return "";
+}
+
+// Everything the held case waits for, for the message: "Progressive Case Gate, Underground Key". The message box has
+// room for three; more are counted.
+static std::string ApCaseWaitsFor(int number, bool gate_missing) {
+    std::vector<std::string> wanted;
+    if (gate_missing)
+        wanted.push_back("Progressive Case Gate");
+    for (const auto& entry : kApCaseAreas) {
+        if (entry.number != number || !g_ap_option_area_keys)
+            continue;
+        const unsigned blocked = entry.areas & ~ApOpenAreas(g_ap_keys_in);
+        for (int i = 0; i < 32; ++i)
+            if ((blocked & (1u << i)) && kApAreas[i].key >= 0 && !(g_ap_keys_in & (1u << kApAreas[i].key)))
+                wanted.push_back(kApAreaKeys[kApAreas[i].key].item);
+    }
+    if (wanted.empty())
+        wanted.push_back(ApCaseKeyWanted(number));   // its own keys are in, but not one on the way there
+    std::string text;
+    for (size_t i = 0; i < wanted.size() && i < 3; ++i)
+        text += (i != 0 ? ", " : "") + wanted[i];
+    if (wanted.size() > 3)
+        text += " and " + std::to_string(wanted.size() - 3) + " more";
+    return text;
+}
+
+static void ApSetCollectibleGates(const std::string& value) {
+    bool gated[4] = {};
+    gated[1] = value.find("gift") != std::string::npos;
+    gated[2] = value.find("poster") != std::string::npos;
+    gated[3] = value.find("spray") != std::string::npos;
+    if (memcmp(gated, g_ap_gated, sizeof(gated)) != 0)
+        Log("AP: collectible gates: gifts %d, movie posters %d, Zombrex posters %d", gated[1], gated[2], gated[3]);
+    memcpy(g_ap_gated, gated, sizeof(gated));
+}
 
 // Movie posters: each has a timer in the mod's mission that goes off once when the game reports the
 // poster examined. A timer keeps count at +0x50.
@@ -325,6 +414,7 @@ static void ApCheckCounters() {
         uint32_t count = 0;
         if (known == g_ap_nodes.end() || !SafeRead32(known->second + 0x50, &count) || count == 0 || count > 1000)
             continue;
+        ApStateSet(std::string("used_") + check.counter, 1);   // for the Movie Poster Gate: never switched back on
         if (g_ap_option_posters)
             ApSendLine(check.location);
     }
@@ -489,18 +579,21 @@ static void ApWatchMissions() {
 // ---------------------------------------------------------------- state for the current multiworld
 
 static bool g_ap_active;                 // The client is alive and a seed is known.
+static std::vector<std::string> g_ap_sendcheck_waiting;   // /sendcheck lines that came before the seed was known
 static bool g_ap_was_live;               // The game was in live play at the last look (not a menu, not loading).
 static DWORD g_ap_hold_until;            // Test aid: treat the items file as fresh until this tick ("aphold").
 static bool g_ap_in_play;                // The game has shown signs of being played since the plugin started.
 static std::string g_ap_seed;            // Cleaned seed name (also the folder name).
 static std::wstring g_ap_seed_dir;       // "<game>\dr2_ap_seeds\<seed>\"
 static std::set<std::string> g_ap_sent;  // Every line already in the outbox.
+static std::vector<std::string> g_ap_unwritten;   // Lines the outbox would not take (file busy); tried again every tick.
 static std::map<std::string, long long> g_ap_state;
 
 static int g_ap_option_kills = 10;
 static int g_ap_option_levels = 20;
 static int g_ap_option_zombrex = 4;
 static bool g_ap_option_survivors = true;
+
 
 static DWORD g_ap_last_death_tick;
 static DWORD g_ap_ignore_death_until;
@@ -540,12 +633,13 @@ static bool ApReadWholeFile(const std::wstring& path, std::string& contents) {
 }
 
 static bool ApWriteWholeFile(const std::wstring& path, const std::string& contents, bool append) {
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), append ? L"ab" : L"wb") != 0 || file == nullptr)
+    // _wfsopen with _SH_DENYNO: _wfopen_s opens a file for writing with no sharing, so the open fails whenever the
+    // client (or a virus scanner) is reading the file at that moment.
+    FILE* const file = _wfsopen(path.c_str(), append ? L"ab" : L"wb", _SH_DENYNO);
+    if (file == nullptr)
         return false;
-    fwrite(contents.data(), 1, contents.size(), file);
-    fclose(file);
-    return true;
+    const bool whole = fwrite(contents.data(), 1, contents.size(), file) == contents.size();
+    return fclose(file) == 0 && whole;
 }
 
 static std::vector<std::string> ApSplitLines(const std::string& contents) {
@@ -584,7 +678,11 @@ static void ApStateSet(const std::string& key, long long value) {
     std::string contents;
     for (const auto& entry : g_ap_state)
         contents += entry.first + " " + std::to_string(entry.second) + "\r\n";
-    ApWriteWholeFile(g_ap_seed_dir + L"dr2_ap_state.txt", contents, false);
+    // Written beside the real file and swapped in, so a crash or power cut mid-write never leaves it half written
+    // (the count of items handed out lives here).
+    const std::wstring path = g_ap_seed_dir + L"dr2_ap_state.txt", fresh = g_ap_seed_dir + L"dr2_ap_state.tmp";
+    if (!ApWriteWholeFile(fresh, contents, false) || !MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+        ApWriteWholeFile(path, contents, false);
 }
 
 // Same rule as the client's clean_seed(): letters, digits, '-' and '_' stay, everything else becomes '_'.
@@ -610,6 +708,7 @@ static void ApUseSeed(const std::string& seed) {
     CreateDirectoryW(g_ap_seed_dir.c_str(), nullptr);
 
     g_ap_sent.clear();
+    g_ap_unwritten.clear();
     g_ap_state.clear();
 
     std::string contents;
@@ -641,8 +740,20 @@ static void ApSendLine(const std::string& line) {
     g_ap_sent.insert(line);
     if (ApWriteWholeFile(g_ap_seed_dir + L"dr2_ap_outbox.txt", line + "\r\n", true))
         Log("AP: CHECK %s", line.c_str());
-    else
-        Log("AP: could not write \"%s\" to the outbox", line.c_str());
+    else {
+        Log("AP: could not write \"%s\" to the outbox yet; it will be tried again", line.c_str());
+        g_ap_unwritten.push_back(line);
+    }
+}
+
+// Lines the outbox would not take when they were found: in order, until one fails again.
+static void ApRetryOutbox() {
+    while (!g_ap_unwritten.empty()) {
+        if (!ApWriteWholeFile(g_ap_seed_dir + L"dr2_ap_outbox.txt", g_ap_unwritten.front() + "\r\n", true))
+            return;
+        Log("AP: CHECK %s (written late)", g_ap_unwritten.front().c_str());
+        g_ap_unwritten.erase(g_ap_unwritten.begin());
+    }
 }
 
 // ---------------------------------------------------------------- checks
@@ -720,6 +831,7 @@ static bool g_ap_option_case_gates = false;
 static uint32_t g_ap_clock;
 static DWORD g_ap_last_clock_search;
 static int g_ap_held_case;                              // the case the clock is being held for, or 0
+static DWORD g_ap_story_due_since;                      // since when the earliest unfinished case has been at its end
 static const uint32_t kApCase7Start = 291601;           // Case 7-1's own start in the game's data
 static const uint32_t kApCase7Parked = 590000;          // where it waits without its gate item: past the end of the game
 
@@ -825,6 +937,14 @@ static void ApKeepTimersFull(DWORD now) {
                 if (told_waiting.insert(mission.definition).second)
                     Log("AP: keeping the time of %s open until it starts (start was %u, length %u)", name, start, duration);
                 SafeWrite32(mission.definition + kMissionStartTime, static_cast<uint32_t>(kept_start));
+                // The running copy too, where there is one: the game goes by its times (seen 2026-12-19: with only the
+                // definition moved, Case 2-1 went straight to failed after a film had moved the clock past its end).
+                uint32_t copy = 0, copy_owner = 0;
+                if (SafeRead32(mission.definition + 0x104, &copy) && copy != 0 && SafeRead32(copy + 0x1C, &copy_owner)
+                    && copy_owner == mission.definition) {
+                    SafeWrite32(copy + 0x28, static_cast<uint32_t>(kept_start));
+                    SafeWrite32(copy + kMissionInstanceEnd, static_cast<uint32_t>(kept_start) + duration);
+                }
             }
             continue;
         }
@@ -884,8 +1004,17 @@ static void ApOnFailEvent(SafetyHookContext& context) {
         seconds = -1;
         if (last_search == 0 || now - last_search >= 2000) {
             last_search = now;
-            g_ap_last_clock_search = 0;
-            seconds = ApClockSeconds(now);
+            // A search of its own: this runs on the game's main thread, and the shared result list belongs to the
+            // plugin's own thread, which may be in the middle of a search.
+            uint32_t found[64];
+            const size_t count = ScanAllInto(static_cast<uint32_t>(g_exe_start + kClockVtableOffset), found, 64);
+            for (size_t i = 0; i < count && seconds < 0; ++i) {
+                long long read = 0;
+                if (ApReadClock(found[i], &read)) {
+                    g_ap_clock = found[i];
+                    seconds = read;
+                }
+            }
         }
     }
     if (seconds <= 0 || seconds > 600000 || seconds + 12 < static_cast<long long>(end)) {
@@ -917,7 +1046,10 @@ static void ApInstallExpiryHook() {
     Log("AP: mission time-out watcher installed");
 }
 
+static void ApPrintLogOff();   // research hook, further down; removed with the others when the plugin unloads
+
 static void ApRemoveExpiryHook() {
+    ApPrintLogOff();
     if (g_ap_expiry_hook_installed)
         g_ap_expiry_hook.reset();
     g_ap_expiry_hook_installed = false;
@@ -943,16 +1075,87 @@ static void ApReportExpiries() {
     reported = stopped;
 }
 
-// True while the clock has to stand still: for a case whose gate item has not arrived, or for a case that
-// would otherwise run out. The player is told once each time the reason changes.
+// True while the clock has to stand still: for a case whose gate item (or area key) has not arrived, or at the end
+// of a case not yet finished. The player is told once each time the reason changes.
+// A stopped clock can still be moved: a film at the cinema puts it 62 minutes on in one go (seen 2026-12-19: held at
+// 19:28 for Case 2, it went to 20:30 and Case 2-1 failed). So on every frame of the game a jump that would carry the
+// clock past the point where it has to stop is cut short there (ApClockFrame, called from Core.cpp's TickHook).
+static const long long kApScriptClocks[] = { 32400, 352800, 370800 };   // the cMissionSetClock times in missions.txt
+static volatile LONG g_ap_clock_wall = -1;   // where the clock has to stop, in clock seconds; 0 = where it is; -1 = nowhere
+static volatile LONG g_ap_clock_cuts = 0, g_ap_clock_cut_from = 0, g_ap_clock_cut_to = 0;   // for the log
+
+// The first point ahead at which the clock has to stop: a case whose gate or keys are missing, or the end of the
+// earliest unfinished case. The same rules as ApGateHoldsClock below.
+static LONG ApFindClockWall(long long seconds) {
+    long long wall = -1;
+    const auto at = [&wall](long long point) { if (wall < 0 || point < wall) wall = point; };
+    if (g_ap_option_case_gates) {
+        if (seconds < kApCaseStarts[0].start && !ApCaseKeyWanted(1).empty())
+            at(kApCase1Start - kApGateMargin);
+        for (const auto& gate : kApCaseStarts)
+            if (ApStateGet("gate_" + std::to_string(gate.number)) == 0 || !ApCaseKeyWanted(gate.number).empty())
+                at(gate.start - kApGateMargin);
+    }
+    if (g_ap_option_cases_full) {
+        for (const auto& row : kApCaseEnds) {
+            const int state = ApMissionState(row.mission);
+            if (state == 2 || (state == 0 && strncmp(row.mission, "Zombrex", 7) == 0))
+                continue;
+            if (state == 0 || state == 1)
+                at(row.end - kApGateMargin);
+            break;
+        }
+    }
+    return static_cast<LONG>(wall);
+}
+
+// On the game's own thread, every frame: two reads and a comparison unless the clock has just jumped.
+static void ApClockFrame() {
+    static long long last = -1;
+    const LONG wall = g_ap_clock_wall;
+    long long seconds = 0;
+    if (!g_ap_active || wall < 0 || !ApReadClock(g_ap_clock, &seconds)) {
+        last = -1;
+        return;
+    }
+    const long long before = last;
+    last = seconds;
+    // Only a jump forward of a minute to four hours (a film), never a time the game's own script sets (those are the
+    // story's: kApScriptClocks), and never more than back to where the clock was.
+    if (before < 0 || seconds - before <= 60 || seconds - before > 4 * 3600 || seconds <= wall + 60)
+        return;
+    for (const long long set : kApScriptClocks)
+        if (seconds >= set && seconds < set + 12)
+            return;
+    const long long to = before > wall ? before : wall;
+    SafeWrite32(g_ap_clock + 0x14, static_cast<uint32_t>(to / 86400));
+    SafeWrite32(g_ap_clock + 0x18, static_cast<uint32_t>(to / 3600 % 24));
+    SafeWrite32(g_ap_clock + 0x1C, static_cast<uint32_t>(to / 60 % 60));
+    SafeWrite32(g_ap_clock + 0x20, static_cast<uint32_t>(to % 60));
+    last = to;
+    InterlockedExchange(&g_ap_clock_cut_from, static_cast<LONG>(seconds));
+    InterlockedExchange(&g_ap_clock_cut_to, static_cast<LONG>(to));
+    InterlockedIncrement(&g_ap_clock_cuts);
+}
+
 static bool ApGateHoldsClock(DWORD now) {
     int holding = 0;
-    if (g_ap_option_case_gates) {
-        const long long seconds = ApClockSeconds(now);
+    long long seconds = -1;
+    if (g_ap_option_case_gates || g_ap_option_cases_full) {
+        seconds = ApClockSeconds(now);
         if (seconds < 0)
-            return g_ap_held_case != 0;   // cannot read the clock right now: keep things as they are
+            return g_ap_held_case != 0 || ApStateGet("held_case") != 0;   // cannot read the clock right now: keep things as they are
+    }
+    if (g_ap_option_case_gates) {
+        // Case 1 has no gate item, but with area keys it waits from its start (7:00 on the first day) until it can
+        // reach South Plaza, Americana and the streets; those keys are always early in the player's own world.
+        if (seconds >= kApCase1Start - kApGateMargin && seconds < kApCaseStarts[0].start && !ApCaseKeyWanted(1).empty())
+            holding = 1;
         for (const auto& gate : kApCaseStarts) {
-            if (seconds >= gate.start - kApGateMargin && ApStateGet("gate_" + std::to_string(gate.number)) == 0) {
+            if (holding != 0)
+                break;
+            if (seconds >= gate.start - kApGateMargin
+                && (ApStateGet("gate_" + std::to_string(gate.number)) == 0 || !ApCaseKeyWanted(gate.number).empty())) {
                 holding = gate.number;
                 break;
             }
@@ -965,9 +1168,11 @@ static bool ApGateHoldsClock(DWORD now) {
     if (g_ap_option_case_gates) {
         const auto case71 = g_ap_mission_by_name.find("Case7-1");
         if (case71 != g_ap_mission_by_name.end()) {
-            const bool have = ApStateGet("gate_7") != 0;
+            const bool have = ApStateGet("gate_7") != 0 && ApCaseKeyWanted(7).empty();
             uint32_t values[4] = {}, start = 0, duration = 0, instance = 0, owner = 0;
-            if (ApReadMissionValues(case71->second, values) && values[1] == 0
+            char held_name[40] = "";
+            if (ReadTextAt(case71->second + 0x1C, held_name, sizeof(held_name)) && strcmp(held_name, "Case7-1") == 0
+                && ApReadMissionValues(case71->second, values) && values[1] == 0
                 && SafeRead32(case71->second + kMissionStartTime, &start) && SafeRead32(case71->second + kMissionDuration, &duration)) {
                 const uint32_t wanted = have ? kApCase7Start : kApCase7Parked;
                 if ((have && start == kApCase7Parked) || (!have && start != kApCase7Parked)) {
@@ -984,15 +1189,68 @@ static bool ApGateHoldsClock(DWORD now) {
                 holding = 7;
         }
     }
-    if (holding != g_ap_held_case) {
-        if (holding != 0) {
-            Log("AP: clock held: Case %d needs its gate item", holding);
-            ApToast("Time stopped", "Case " + std::to_string(holding) + " begins when you receive Case " +
-                    std::to_string(holding) + " Missions", kToastCaseGate);
+    // What the held case waits for: its gate item first, then any area key it needs.
+    static std::string s_told;
+    std::string told;
+    if (holding != 0) {
+        const bool gate = holding != 1 && (ApStateGet("gate_" + std::to_string(holding)) == 0 || ApCaseKeyWanted(holding).empty());
+        told = "Case " + std::to_string(holding) + " waits for " + ApCaseWaitsFor(holding, gate);
+    }
+
+    // The clock also waits for the story (Data.py, CASE_ENDS): it stops just before the end of the earliest case not
+    // yet finished, so neither the case nor the helper missions its set pieces hang on (many of them unnamed, which
+    // full timers cannot keep) ever time out. Finishing the case lets it run again. NOT YET SEEN IN GAME.
+    bool waits_for_story = false, due = false;
+    if (holding == 0 && g_ap_option_cases_full) {
+        for (const auto& row : kApCaseEnds) {
+            const int state = ApMissionState(row.mission);
+            if (state == 2)
+                continue;                                               // finished: on to the next one
+            const bool dose = strncmp(row.mission, "Zombrex", 7) == 0;  // Katey's dose only counts in its own hour
+            if (dose && state == 0 && seconds < row.end - 3600)
+                continue;
+            if ((state == 1 || (state == 0 && !dose)) && seconds >= row.end - kApGateMargin) {
+                // A case's own ending can put the clock at its end a moment before the game marks it finished, so a new
+                // hold waits a moment. One that was on already (before a load, or when the game was last closed) does not.
+                due = true;
+                if (g_ap_story_due_since == 0)
+                    g_ap_story_due_since = now != 0 ? now : 1;
+                if (now - g_ap_story_due_since >= 1500 || ApStateGet("held_case") == row.number) {
+                    holding = row.number;
+                    waits_for_story = true;
+                    told = std::string("The clock waits until you ") + row.label;
+                }
+            }
+            break;   // a failed or unknown one too: then the story is not the clock's to wait for
         }
+    }
+    if (!due)
+        g_ap_story_due_since = 0;
+    // (Told only once it has lasted: an ending scene can sit at its case's end for a while.)
+    const bool tell = holding != 0 && (!waits_for_story || now - g_ap_story_due_since >= 20000);
+
+    if (holding != g_ap_held_case) {
+        if (holding != 0)
+            Log("AP: clock held (Case %d): %s", holding, told.c_str());
         else
-            Log("AP: clock no longer held for a gate item (Case %d may begin)", g_ap_held_case);
+            Log("AP: clock running again (it was held for Case %d)", g_ap_held_case);
         g_ap_held_case = holding;
+        s_told.clear();
+    }
+    if (tell && told != s_told) {
+        s_told = told;
+        ApToast("Time stopped", told, kToastCaseGate);
+    }
+    // Kept in the state file too: the clock then stands still from the moment the game is next started (ApTick).
+    if (holding != ApStateGet("held_case"))
+        ApStateSet("held_case", holding);
+    InterlockedExchange(&g_ap_clock_wall, holding != 0 ? 0 : seconds >= 0 ? ApFindClockWall(seconds) : -1);
+    static LONG s_cuts_told = 0;
+    if (g_ap_clock_cuts != s_cuts_told) {
+        s_cuts_told = g_ap_clock_cuts;
+        Log("AP: the clock jumped to %ld; put back to %ld, where it has to wait", g_ap_clock_cut_from, g_ap_clock_cut_to);
+        if (holding != 0)
+            s_told.clear();   // say again what the clock waits for
     }
     return holding != 0;
 }
@@ -1100,7 +1358,8 @@ static void ApRunSecondClock(DWORD now) {
 
 // Katey's gifts and sprayed Zombrex posters are counted, in whatever order they are done: "Katey's Gift 1"
 // ... and "Zombrex Poster Sprayed 1" ... The game announces each with a PP bonus notice (see message 0x5F).
-// Known gap, the same as for Zombrex: doing one, loading an older save and doing it again counts twice.
+// A Zombrex poster is known by where Chuck stands, so spraying it again after loading a save counts nothing. Known
+// gap for gifts (and Zombrex found): which gift it was is not read yet, so giving one again after a load counts twice.
 // Which Zombrex poster Chuck has just sprayed: the nearest one to where he stands, if it is close enough. No two
 // posters are within 25 units of each other, so anything inside 12 is that poster. -1 if none is.
 static int ApNearestSprayPoster(float x, float y, float z) {
@@ -1118,6 +1377,19 @@ static int ApNearestSprayPoster(float x, float y, float z) {
     return best;
 }
 
+// Counts a sprayed poster once per seed: false when this one was counted before (a save loaded since). A poster that
+// could not be told (-1) is always counted.
+static bool ApNoteSpray(int which) {
+    if (which >= 0 && ApStateGet("spray_" + std::to_string(which)) != 0) {
+        Log("AP: Zombrex poster %d sprayed again (after loading a save?): already counted", which);
+        return false;
+    }
+    if (which >= 0)
+        ApStateSet("spray_" + std::to_string(which), 1);
+    ApStateSet("posters_sprayed", ApStateGet("posters_sprayed") + 1);
+    return true;
+}
+
 static uint32_t ApFindPlayer();
 
 static void ApOnBonus(int label) {
@@ -1129,16 +1401,16 @@ static void ApOnBonus(int label) {
             ApSendLine("Katey's Gift " + std::to_string(given));
     }
     else if (label == kApBonusPosterSprayed) {
-        const long long sprayed = ApStateGet("posters_sprayed") + 1;
-        ApStateSet("posters_sprayed", sprayed);
-        // For the tracker only: note which poster it was, from where Chuck stands (kept as "spray_<index>").
+        // Which poster it was, from where Chuck stands (kept as "spray_<index>", also for the tracker). A poster
+        // sprayed before (in this seed, whatever save was loaded since) gives nothing again.
         const uint32_t player = ApFindPlayer();
         uint32_t x = 0, y = 0, z = 0;
         int which = -1;
         if (player != 0 && SafeRead32(player + 0x1C, &x) && SafeRead32(player + 0x20, &y) && SafeRead32(player + 0x24, &z))
             which = ApNearestSprayPoster(BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
-        if (which >= 0)
-            ApStateSet("spray_" + std::to_string(which), 1);
+        if (!ApNoteSpray(which))
+            return;
+        const long long sprayed = ApStateGet("posters_sprayed");
         Log("AP: Zombrex poster %lld sprayed (poster %d on the map; Chuck at %g, %g, %g)", sprayed, which,
             BitsToFloat(x), BitsToFloat(y), BitsToFloat(z));
         if (sprayed <= g_ap_option_sprays && sprayed <= kApMaxSprayChecks)
@@ -1189,10 +1461,48 @@ static bool ApIsPawnshopSpot(float x, float y, float z) {
 static int g_ap_option_boxes = 0;
 static int g_ap_last_gate_opened = 0;   // the case the last progressive gate opened (for its message box)
 
+// The baskets' prices for this multiworld. The client sends them ("option box_prices", the seed's Gift Basket
+// Price %); until it does, and from an older client, they are the normal prices built in from Tables.h.
+static const int kApBoxCount = static_cast<int>(sizeof(kApGiftBoxes) / sizeof(kApGiftBoxes[0]));
+static long long g_ap_box_prices[kApBoxCount];
+static bool g_ap_box_prices_set = false;
+
+static long long ApBoxPrice(int box) {
+    return g_ap_box_prices_set ? g_ap_box_prices[box] : kApGiftBoxes[box].price;
+}
+
+// "24000,128000,...": one price per basket, in order. Anything else leaves the prices as they were.
+static void ApSetBoxPrices(const std::string& value) {
+    long long prices[kApBoxCount];
+    int count = 0;
+    size_t start = 0;
+    while (start <= value.size() && count <= kApBoxCount) {
+        const size_t comma = value.find(',', start);
+        const std::string part = value.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const long long price = _strtoi64(part.c_str(), nullptr, 10);
+        if (price <= 0 || count == kApBoxCount)
+            return;
+        prices[count++] = price;
+        if (comma == std::string::npos)
+            break;
+        start = comma + 1;
+    }
+    if (count != kApBoxCount)
+        return;
+    bool changed = !g_ap_box_prices_set;
+    for (int i = 0; i < kApBoxCount; ++i) {
+        changed = changed || g_ap_box_prices[i] != prices[i];
+        g_ap_box_prices[i] = prices[i];
+    }
+    g_ap_box_prices_set = true;
+    if (changed)
+        Log("AP: gift basket prices from the client: %lld to %lld (first two)", prices[0], prices[1]);
+}
+
 static int ApBoxForPrice(long long paid) {
-    const int count = static_cast<int>(sizeof(kApGiftBoxes) / sizeof(kApGiftBoxes[0]));
+    const int count = kApBoxCount;
     for (int i = 0; i < count; ++i) {
-        const long long price = kApGiftBoxes[i].price;
+        const long long price = ApBoxPrice(i);
         const long long asked[] = { price, price * 9 / 10, price * 8 / 10, price * 81 / 100 };
         for (const long long amount : asked) {
             if (paid >= amount - 1 && paid <= amount + 1)
@@ -1957,6 +2267,9 @@ static bool ApInSafeHouse() {
     return ApCurrentLevel().compare(0, 9, "safehouse") == 0;
 }
 
+
+static bool ApHeavyBootsTrap();
+
 static bool ApRunTrap(int trap) {
     // No trap goes off in the safe house: it is owed, and runs once Chuck is back outside.
     if (ApInSafeHouse())
@@ -1968,12 +2281,14 @@ static bool ApRunTrap(int trap) {
         return ApFireScriptNode("AP_OnCall");
     case kApTrapAmbush:
         return ApAmbushTrap();
+    case kApTrapHeavyBoots:
+        return ApHeavyBootsTrap();
     default:
         return true;
     }
 }
 
-static const int kApOwedTraps[] = { kApTrapNaked, kApTrapWrongNumber, kApTrapAmbush };
+static const int kApOwedTraps[] = { kApTrapNaked, kApTrapWrongNumber, kApTrapAmbush, kApTrapHeavyBoots };
 
 static std::string ApOwedKey(int trap) {
     // The naked trap keeps the key it had in earlier builds, so nothing already owed is forgotten.
@@ -2032,8 +2347,10 @@ static bool ApApplyItem(const ApItem& item, uintptr_t stats) {
         // options on the plugin, not the save, decides what he has (see ApHoldCardsAndMoves).
         const bool card = item.kind == kApItemComboCard;
         ApHoldCardsAndMoves(stats);   // notes what he already had first, if this is the very first look
+        // Recorded either way: the hold above gives him what the state file says on every tick, so one that cannot
+        // be given right now arrives later instead of holding up every item behind it.
         if (!ApGiveCardOrMove(stats, card, item.value))
-            return false;
+            Log("AP: %s %d not given yet; it will follow", card ? "combo card" : "move", item.value);
         ApStateSet(std::string(card ? "card_" : "move_") + std::to_string(item.value), 1);
         return true;
     }
@@ -2090,10 +2407,7 @@ static std::string ApItemMessage(const ApItem* item, const std::string& name, co
         return sender.empty() ? opened : opened + " from " + sender;
     }
     if (item != nullptr && item->kind == kApItemTrap) {
-        std::string text = sender.empty() ? name + "!" : sender + " sent a " + name + "!";
-        if (item->value == kApTrapButterfingers || item->value == kApTrapSickness)
-            text += " (not built yet)";
-        return text;
+        return sender.empty() ? name + "!" : sender + " sent a " + name + "!";
     }
     return sender.empty() ? name : name + " from " + sender;
 }
@@ -2137,10 +2451,16 @@ static bool ApReadItemsFile(std::vector<ApReceivedItem>& items) {
                 g_ap_option_sprays = atoi(value.c_str());
             else if (key == "gift_boxes")
                 g_ap_option_boxes = atoi(value.c_str());
+            else if (key == "box_prices")
+                ApSetBoxPrices(value);
             else if (key == "katey_gifts")
                 g_ap_option_gifts = value == "on";
             else if (key == "movie_posters")
                 g_ap_option_posters = value == "on";
+            else if (key == "collectible_gates")
+                ApSetCollectibleGates(value);
+            else if (key == "area_keys")
+                g_ap_option_area_keys = value == "on";
             else if (key == "case_gates")
                 g_ap_option_case_gates = value == "on";
             else if (key == "cases_never_expire")
@@ -2210,7 +2530,7 @@ static void ApHandOutItems(const std::vector<ApReceivedItem>& items, uintptr_t s
             // Traps are not repeated. Case gates, cards and moves live in the state file, not the save, so there
             // is nothing to give again. Stat upgrades are the same while the plugin holds the stats (handing one
             // out again would count it twice); with level-up stats on they are in the save and are given again.
-            const bool kept_outside_the_save = item != nullptr && (item->kind == kApItemCaseGate || item->kind == kApItemComboCard ||
+            const bool kept_outside_the_save = item != nullptr && (item->kind == kApItemCaseGate || item->kind == kApItemUnlock || item->kind == kApItemAreaKey || item->kind == kApItemComboCard ||
                 item->kind == kApItemMove || (item->kind == kApItemUpgrade && !g_ap_option_level_stats));
             if (item != nullptr && item->kind != kApItemTrap && !kept_outside_the_save && ApApplyItem(*item, stats))
                 ++given;
@@ -2273,11 +2593,207 @@ static void ApDoDeathLink(uintptr_t stats) {
     ApToast("DeathLink", g_ap_deathlink_text);
 }
 
+// ---------------------------------------------------------------- research: the game's own debug text
+// The engine has a printf-style debug print routine (Off the Record's community patch hooks its copy). "printlog
+// <address> [word]" hooks the first instruction of such a routine and writes every text it is handed to the log, with
+// its values filled in; with a word, only texts that contain it. "printlog off" stops. The address is found in game
+// with "find", "refs" and "disasm". Research only: nothing here runs until the command is given.
+static SafetyHookMid g_ap_print_hook;
+static bool g_ap_print_hooked;
+static char g_ap_print_word[32];
+static char g_ap_print_ring[128][240];
+static size_t g_ap_print_head, g_ap_print_tail;
+static volatile LONG g_ap_print_lock;
+static long g_ap_print_dropped;
+
+// Text at a game address: printable characters only (line ends and tabs become spaces), 0 if it is not text.
+static size_t ApReadPrintText(uint32_t address, char* out, size_t size) {
+    size_t length = 0;
+    if (size == 0)
+        return 0;
+    out[0] = '\0';
+    for (uint32_t at = address; address >= 0x10000 && length + 1 < size; at += 4) {
+        uint32_t four = 0;
+        if (!SafeRead32(at, &four))
+            break;
+        bool ended = false;
+        for (int i = 0; i < 4 && length + 1 < size; ++i) {
+            const unsigned char c = static_cast<unsigned char>(four >> (8 * i));
+            if (c == 0 || !((c >= 0x20 && c < 0x7F) || c == '\n' || c == '\r' || c == '\t')) {
+                ended = true;
+                break;
+            }
+            out[length++] = c < 0x20 ? ' ' : static_cast<char>(c);
+        }
+        if (ended)
+            break;
+    }
+    out[length] = '\0';
+    return length;
+}
+
+// Fills a printf-style text with the values that followed it on the stack. Only the common conversions; a text
+// value that cannot be read shows as "?". Never passes the game's own format on to the C library.
+static void ApFormatPrint(const char* format, const uint32_t* values, size_t value_count, char* out, size_t size) {
+    size_t length = 0, used = 0;
+    const auto put = [&](const char* text) {
+        for (; *text != '\0' && length + 1 < size; ++text)
+            out[length++] = *text;
+    };
+    const auto next = [&]() -> uint32_t { return used < value_count ? values[used++] : 0; };
+    for (const char* c = format; *c != '\0' && length + 1 < size; ++c) {
+        if (*c != '%') {
+            out[length++] = *c;
+            continue;
+        }
+        ++c;
+        while (*c == '-' || *c == '+' || *c == ' ' || *c == '#' || *c == '.' || (*c >= '0' && *c <= '9'))
+            ++c;
+        bool wide = false;
+        if (c[0] == 'l' && c[1] == 'l') { wide = true; c += 2; }
+        else if (c[0] == 'I' && c[1] == '6' && c[2] == '4') { wide = true; c += 3; }
+        else if (*c == 'l' || *c == 'h') ++c;
+        char piece[96];
+        switch (*c) {
+        case '%': put("%"); break;
+        case 'd': case 'i': {
+            const uint32_t low = next();
+            if (wide) snprintf(piece, sizeof(piece), "%lld", static_cast<long long>((static_cast<unsigned long long>(next()) << 32) | low));
+            else snprintf(piece, sizeof(piece), "%d", static_cast<int>(low));
+            put(piece); break;
+        }
+        case 'u': snprintf(piece, sizeof(piece), "%u", next()); if (wide) next(); put(piece); break;
+        case 'x': case 'X': case 'p': snprintf(piece, sizeof(piece), "%X", next()); if (wide) next(); put(piece); break;
+        case 'c': piece[0] = static_cast<char>(next() & 0x7F); piece[1] = '\0'; put(piece[0] >= 0x20 ? piece : "?"); break;
+        case 'f': case 'g': case 'e': case 'F': case 'G': case 'E': {
+            const uint32_t low = next(), high = next();
+            const unsigned long long bits = (static_cast<unsigned long long>(high) << 32) | low;
+            double number = 0;
+            memcpy(&number, &bits, sizeof(number));
+            snprintf(piece, sizeof(piece), "%g", number);
+            put(piece); break;
+        }
+        case 's':
+            put(ApReadPrintText(next(), piece, sizeof(piece)) != 0 ? piece : "?"); break;
+        case '\0': --c; break;
+        default: put("%?"); break;
+        }
+    }
+    out[length] = '\0';
+}
+
+// At the routine's first instruction: [esp] is the return address, the arguments follow. The text is the first of
+// the first four arguments that points at text (the engine's routine takes an id and a level first).
+static void ApOnPrint(SafetyHookContext& context) {
+    uint32_t values[12] = {};
+    for (int i = 0; i < 12; ++i)
+        SafeRead32(context.esp + 4 + 4 * i, &values[i]);
+    char format[200], text[240];
+    int at = -1;
+    for (int i = 0; i < 4 && at < 0; ++i)
+        if (ApReadPrintText(values[i], format, sizeof(format)) >= 3)
+            at = i;
+    if (at < 0)
+        return;
+    ApFormatPrint(format, values + at + 1, 12 - at - 1, text, sizeof(text));
+    if (g_ap_print_word[0] != '\0') {
+        char lower[240];
+        size_t n = 0;
+        for (; text[n] != '\0'; ++n)
+            lower[n] = static_cast<char>(text[n] >= 'A' && text[n] <= 'Z' ? text[n] + 32 : text[n]);
+        lower[n] = '\0';
+        if (strstr(lower, g_ap_print_word) == nullptr)
+            return;
+    }
+    while (InterlockedExchange(&g_ap_print_lock, 1) != 0)
+        YieldProcessor();
+    const size_t next = (g_ap_print_head + 1) % 128;
+    const size_t last = (g_ap_print_head + 127) % 128;
+    // The same text again, straight after, is kept once.
+    const bool repeat = g_ap_print_head != g_ap_print_tail && strcmp(g_ap_print_ring[last], text) == 0;
+    if (!repeat && next == g_ap_print_tail)
+        ++g_ap_print_dropped;
+    else if (!repeat) {
+        snprintf(g_ap_print_ring[g_ap_print_head], sizeof(g_ap_print_ring[0]), "%s", text);
+        g_ap_print_head = next;
+    }
+    InterlockedExchange(&g_ap_print_lock, 0);
+}
+
+// Writes what the hook collected to the log; called from the plugin's own thread.
+static void ApFlushPrintLog() {
+    if (!g_ap_print_hooked)
+        return;
+    for (int written = 0; written < 64; ++written) {
+        char text[240];
+        while (InterlockedExchange(&g_ap_print_lock, 1) != 0)
+            YieldProcessor();
+        const bool available = g_ap_print_tail != g_ap_print_head;
+        if (available) {
+            memcpy(text, g_ap_print_ring[g_ap_print_tail], sizeof(text));
+            g_ap_print_tail = (g_ap_print_tail + 1) % 128;
+        }
+        const long dropped = available ? 0 : g_ap_print_dropped;
+        if (!available)
+            g_ap_print_dropped = 0;
+        InterlockedExchange(&g_ap_print_lock, 0);
+        if (!available) {
+            if (dropped > 0)
+                Log("game: (%ld more texts were not kept)", dropped);
+            return;
+        }
+        Log("game: %s", text);
+    }
+}
+
+static void ApPrintLogOff() {
+    if (g_ap_print_hooked)
+        g_ap_print_hook.reset();
+    g_ap_print_hooked = false;
+}
+
+static void ApPrintLogCommand(const char* arguments) {
+    while (*arguments == ' ')
+        ++arguments;
+    ApPrintLogOff();
+    if (*arguments == '\0' || strcmp(arguments, "off") == 0) {
+        Log("printlog: off");
+        return;
+    }
+    char* end = nullptr;
+    const uintptr_t address = static_cast<uintptr_t>(strtoul(arguments, &end, 16));
+    if (!IsInExe(address)) {
+        Log("printlog: 0x%08X is not in the game's code", static_cast<unsigned int>(address));
+        return;
+    }
+    while (*end == ' ')
+        ++end;
+    size_t n = 0;
+    for (; end[n] != '\0' && n + 1 < sizeof(g_ap_print_word); ++n)
+        g_ap_print_word[n] = static_cast<char>(end[n] >= 'A' && end[n] <= 'Z' ? end[n] + 32 : end[n]);
+    g_ap_print_word[n] = '\0';
+    g_ap_print_head = g_ap_print_tail = 0;
+    g_ap_print_dropped = 0;
+    g_ap_print_hook = safetyhook::create_mid(reinterpret_cast<void*>(address), &ApOnPrint);
+    g_ap_print_hooked = true;
+    Log("printlog: on at 0x%08X%s%s", static_cast<unsigned int>(address), g_ap_print_word[0] ? ", only texts with " : "", g_ap_print_word);
+}
+
 // ---------------------------------------------------------------- commands from the client
 // Returns true if the line was one of ours.
 
 static bool ApHandleCommand(const char* line) {
+    if (strncmp(line, "printlog", 8) == 0 && (line[8] == '\0' || line[8] == ' ')) {
+        ApPrintLogCommand(line + 8);
+        return true;
+    }
     if (strncmp(line, "deathlink ", 10) == 0) {
+        // Only while Chuck is in play: one that came while the game was at the menu or loading would kill him the
+        // moment a save loads.
+        if (!g_ap_was_live) {
+            Log("AP: DeathLink dropped: the game is not in play (%s)", line + 10);
+            return true;
+        }
         g_ap_deathlink_pending = true;
         g_ap_deathlink_text = line + 10;
         return true;
@@ -2429,6 +2945,7 @@ static bool ApHandleCommand(const char* line) {
         }
         unsigned day = 0, hour = 0, minute = 0;
         if (sscanf(line + 5, "%u %u %u", &day, &hour, &minute) == 3 && day <= 6 && hour <= 23 && minute <= 59) {
+            InterlockedExchange(&g_ap_clock_wall, -1);   // set by hand: not a jump to undo
             SafeWrite32(g_ap_clock + 0x14, day); SafeWrite32(g_ap_clock + 0x18, hour);
             SafeWrite32(g_ap_clock + 0x1C, minute); SafeWrite32(g_ap_clock + 0x20, 0);
             Log("  clock set to day %u, %02u:%02u", day, hour, minute);
@@ -2452,8 +2969,16 @@ static bool ApHandleCommand(const char* line) {
         ApToast("Archipelago", line + 6);
         return true;
     }
+    if (strncmp(line, "warp ", 5) == 0) {
+        g_ap_warp_asked_at = GetTickCount();
+        InterlockedExchange(&g_ap_warp_wanted, atoi(line + 5));
+        return true;
+    }
     if (strncmp(line, "sendcheck ", 10) == 0) {
-        ApSendLine(line + 10);
+        if (g_ap_seed.empty())   // the plugin has just started and has not read the seed yet: send it once it has
+            g_ap_sendcheck_waiting.push_back(line + 10);
+        else
+            ApSendLine(line + 10);
         return true;
     }
     if (strncmp(line, "regive ", 7) == 0) {
@@ -2611,6 +3136,12 @@ static void ApWriteLive(uintptr_t stats, DWORD now) {
             return;
         text += std::string(stat.name) + " " + std::to_string(value) + "\r\n";
     }
+    // Zombies killed in this save (for the Zombie Genocide goal; the client counts it).
+    {
+        uint32_t kills = 0;
+        if (SafeRead32(stats + kStatsKills, &kills) && kills <= 10000000)
+            text += "kills " + std::to_string(kills) + "\r\n";
+    }
     // Where Chuck stands (x and z), from which the tracker guesses his area.
     {
         const uint32_t player = ApFindPlayer();
@@ -2640,7 +3171,187 @@ static void ApWriteLive(uintptr_t stats, DWORD now) {
     ApWriteWholeFile(PathInGameDir(L"dr2_ap_live.txt"), text, false);
 }
 
+// Movie Poster Gate (1.1). Until it arrives, the posters' interact spots are switched off. The game builds a poster's
+// spot afresh each time its area loads (ComboPosters' cMissionLevelReady parts), so the bridge mission switches them
+// all off a few times after every area change ("AP_PostersOff"). Once the gate is in, the spots of posters not yet
+// looked at are switched back on the same way ("AP_PosterOn_<poster>"). NOT YET SEEN IN GAME.
+static std::string g_ap_posters_level = "-";   // the area the passes below are for ("-": none yet)
+static DWORD g_ap_posters_since;
+static int g_ap_posters_passes;
+static int g_ap_posters_locked = -1;          // what the last passes did: 1 off, 0 on, -1 nothing yet
+
+// Which collectible gates have arrived, from the items list.
+static void ApNoteGates(const std::vector<ApReceivedItem>& items) {
+    bool in[4] = {};
+    unsigned keys = 0;
+    for (const ApReceivedItem& received : items) {
+        const ApItem* item = ApFindItem(received.name);
+        if (item != nullptr && item->kind == kApItemUnlock && item->value >= 1 && item->value <= 3)
+            in[item->value] = true;
+        if (item != nullptr && item->kind == kApItemAreaKey && item->value >= 0 && item->value < 32)
+            keys |= 1u << item->value;
+    }
+    memcpy(g_ap_gate_in, in, sizeof(in));
+    g_ap_keys_in = keys;
+}
+
+static void ApHoldPosters(DWORD now) {
+    if (!g_ap_gated[2] || ApMissionState("ComboPosters") != 1)
+        return;
+    const int locked = g_ap_gate_in[2] ? 0 : 1;
+    const std::string& level = ApCurrentLevel();
+    if (level != g_ap_posters_level || locked != g_ap_posters_locked) {
+        if (locked != g_ap_posters_locked && g_ap_posters_locked != -1)
+            Log(locked ? "AP: movie posters switched off until the Movie Poster Gate" : "AP: Movie Poster Gate in: movie posters switched on");
+        g_ap_posters_level = level;
+        g_ap_posters_locked = locked;
+        g_ap_posters_since = now;
+        g_ap_posters_passes = 0;
+    }
+    // Right away, then 2 and 6 seconds later: the area's own script may build the spots after Chuck arrives.
+    static const DWORD kPassAt[] = { 0, 2000, 6000 };
+    if (g_ap_posters_passes >= 3 || now - g_ap_posters_since < kPassAt[g_ap_posters_passes])
+        return;
+    ++g_ap_posters_passes;
+    if (locked) {
+        ApFireScriptNode("AP_PostersOff", true);
+        return;
+    }
+    for (const ApCounterCheck& check : kApCounterChecks) {
+        if (ApStateGet(std::string("used_") + check.counter) == 0)
+            ApFireScriptNode((std::string("AP_PosterOn_") + (check.counter + 10)).c_str(), true);   // "AP_Poster_" is 10
+    }
+}
+
+// Area keys (an option, 1.1). While a key is missing, the doors into its area are switched off ("AP_Lock_<n>") after
+// every area change and every few seconds after: the game builds a level's doors afresh each time it loads. Never while Chuck is inside that area (some exits share a name with an entrance elsewhere). When a key
+// arrives, its doors in the area Chuck is in are switched back on at once ("AP_Unlock_<n>"); everywhere else they
+// come back by themselves the next time that area loads. NOT YET SEEN IN GAME.
+static std::string g_ap_doors_level = "-";
+static DWORD g_ap_doors_since;
+static int g_ap_doors_passes;
+static unsigned g_ap_doors_keys = ~0u;   // the keys the last look saw (~0: not looked yet)
+
+// The prologue (the arena, then the walk out to the safe house) runs before any key can arrive, and its only way out
+// of the arena is through doors into the street: nothing is locked, and nobody teleports, until Chuck has reached the
+// safe house once (kept per seed).
+static bool ApPrologueOver() {
+    if (ApStateGet("reached_safehouse") != 0)
+        return true;
+    if (!ApInSafeHouse())
+        return false;
+    ApStateSet("reached_safehouse", 1);
+    return true;
+}
+
+static void ApHoldDoors(DWORD now) {
+    const bool prologue_over = ApPrologueOver();   // looked at whatever the options: the teleport goes by it too
+    if (!g_ap_option_area_keys || !prologue_over)
+        return;
+    const std::string& level = ApCurrentLevel();
+    if (level.empty())
+        return;
+    const int count = static_cast<int>(sizeof(kApAreaKeys) / sizeof(kApAreaKeys[0]));
+    if (g_ap_doors_keys != ~0u) {
+        for (int i = 0; i < count; ++i) {
+            if ((g_ap_keys_in & (1u << i)) && !(g_ap_doors_keys & (1u << i))) {
+                // Doors the story switches are left to it; they come back the next time their area loads.
+                if (kApAreaKeys[i].unlock)
+                    ApFireScriptNode(("AP_Unlock_" + std::to_string(i)).c_str(), true);
+                if (kApAreaKeys[i].story_doors)
+                    ApToast(kApAreaKeys[i].item, "If a door to it is still shut, go through another door and come back");
+                Log("AP: %s arrived: its doors open", kApAreaKeys[i].item);
+            }
+        }
+    }
+    g_ap_doors_keys = g_ap_keys_in;
+    if (level != g_ap_doors_level) {
+        g_ap_doors_level = level;
+        g_ap_doors_since = now;
+        g_ap_doors_passes = 0;
+    }
+    // Right away, 2 and 6 seconds later, then every 5 seconds: the area's own script may build its doors after Chuck
+    // arrives, and the story switches some of them back on by itself.
+    const DWORD due = g_ap_doors_passes < 3 ? (g_ap_doors_passes == 0 ? 0 : g_ap_doors_passes == 1 ? 2000 : 6000)
+                                            : 6000 + 5000 * static_cast<DWORD>(g_ap_doors_passes - 2);
+    if (now - g_ap_doors_since < due)
+        return;
+    ++g_ap_doors_passes;
+    for (int i = 0; i < count; ++i) {
+        if (!(g_ap_keys_in & (1u << i)) && level.find(kApAreaKeys[i].word) == std::string::npos)
+            ApFireScriptNode(("AP_Lock_" + std::to_string(i)).c_str(), true);
+    }
+}
+
+// ---------------------------------------------------------------- teleport (1.1, the client's /warp)
+// The client asks with "warp <n>"; it is done on the next tick, where the game is known to be live. Only from an
+// ordinary area (never a boss fight, a rooftop or the TIR stage) and never with survivors following: they would be
+// left behind, the reason the old Wrong Floor trap was dropped. The move is the game's own area load with one of its
+// arrival points ("AP_Warp_<n>", cMissionLoadLevel). NOT YET SEEN IN GAME.
+static void ApDoWarp() {
+    const LONG wanted = InterlockedExchange(&g_ap_warp_wanted, -1);
+    const LONG count = static_cast<LONG>(sizeof(kApWarpNames) / sizeof(kApWarpNames[0]));
+    if (wanted < 0 || wanted >= count)
+        return;
+    if (GetTickCount() - g_ap_warp_asked_at > 5000) {   // asked at the menu or during a load: forget it
+        Log("AP: teleport dropped: it was asked for too long ago");
+        return;
+    }
+    if (!ApPrologueOver()) {
+        ApToast("Teleport", "Not until you reach the safe house");
+        return;
+    }
+    const std::string& level = ApCurrentLevel();
+    bool ordinary = false;   // the exact names: a rooftop reads "fortune_exterior" or "yucatan_roof", the TIR stage "arena_stadium"
+    for (const char* name : kApWarpFrom)
+        ordinary = ordinary || level == name;
+    if (!ordinary) {
+        Log("AP: teleport refused: not from here (%s)", level.c_str());
+        ApToast("Teleport", "You can't teleport from here");
+        return;
+    }
+    if (ApPartyCount() != 0) {   // -1: could not tell, so not either
+        Log("AP: teleport refused: survivors are following");
+        ApToast("Teleport", "Not while survivors are following you");
+        return;
+    }
+    if (!ApFireScriptNode(("AP_Warp_" + std::to_string(wanted)).c_str())) {
+        ApToast("Teleport", "The teleport did not work");
+        return;
+    }
+    Log("AP: teleport to %s", kApWarpNames[wanted]);
+}
+
+// ---------------------------------------------------------------- Heavy Boots trap (1.1)
+// Chuck can't jump for a while. Both ends are the game's own Chuck states, run from the bridge mission:
+// "AP_JumpOff" (most likely state 44, the unused partner of the story's 43 "EnableJump"; to be confirmed in game)
+// and "AP_JumpOn" (43). The numbers live in the apworld, so a wrong guess is fixed there, not here.
+static DWORD g_ap_heavy_boots_until;
+
+static bool ApHeavyBootsTrap() {
+    if (!ApFireScriptNode("AP_JumpOff", true))
+        return false;
+    g_ap_heavy_boots_until = GetTickCount() + static_cast<DWORD>(kApHeavyBootsSeconds) * 1000;
+    ApStateSet("heavy_boots", 1);   // so a session that ends while they are on still gives the jump back next time
+    Log("AP: heavy boots on for %d seconds", kApHeavyBootsSeconds);
+    return true;
+}
+
+// Ends the heavy boots once their time is up, but never in the safe house (jumping is off there anyway).
+static void ApHeavyBootsTick(DWORD now) {
+    if (g_ap_heavy_boots_until == 0 && ApStateGet("heavy_boots") != 0)
+        g_ap_heavy_boots_until = now != 0 ? now : 1;   // left on by an earlier session: end them now
+    if (g_ap_heavy_boots_until == 0 || static_cast<LONG>(now - g_ap_heavy_boots_until) < 0 || ApInSafeHouse())
+        return;
+    if (ApFireScriptNode("AP_JumpOn", true)) {
+        g_ap_heavy_boots_until = 0;
+        ApStateSet("heavy_boots", 0);
+        Log("AP: heavy boots off");
+    }
+}
+
 static void ApTick() {
+    ApFlushPrintLog();
     if (InterlockedExchange(&g_ap_activity, 0) != 0 && !g_ap_in_play) {
         g_ap_in_play = true;
         Log("AP: the game is being played");
@@ -2689,23 +3400,35 @@ static void ApTick() {
     const bool linked = fresh && ApReadItemsFile(items) && !g_ap_seed.empty();
     if (linked != g_ap_active) {
         g_ap_active = linked;
+        InterlockedExchange(&g_ap_clock_wall, -1);
         Log(linked ? "AP: linked to the client" : "AP: the client is gone; standing by");
         if (!linked) {
             ApSetClockRate(kClockRateNormal);   // a normal playthrough keeps the normal clock
             g_ap_held_case = 0;
+            // Nothing is looked at while the client is away, so a save loaded in that time would go unnoticed and
+            // everything found before it (missions, script parts) would be used as if it were still there. With
+            // this, live play is found afresh when the client is back: three seconds of "not live" first, which
+            // forgets it all (below), exactly as after a load.
+            g_ap_live_since = 0;
         }
     }
     if (!g_ap_active)
         return;
+    ApRetryOutbox();
+    if (!g_ap_sendcheck_waiting.empty() && !g_ap_seed.empty()) {
+        for (const std::string& line : g_ap_sendcheck_waiting)
+            ApSendLine(line);
+        g_ap_sendcheck_waiting.clear();
+    }
 
     const uintptr_t stats = FindPlayerStats();
+    if (stats != 0)
+        ApCheckKills(stats);
+
+    // Nothing is delivered at the main menu or while a save loads. No player (the main menu) is "not live" too.
     if (stats == 0)
-        return;
-
-    ApCheckKills(stats);
-
-    // Nothing is delivered at the main menu or while a save loads.
-    const bool live = ApGameIsLive();
+        g_ap_live_since = 0;
+    const bool live = stats != 0 && ApGameIsLive();
     if (live != g_ap_was_live) {
         g_ap_was_live = live;
         Log(live ? "AP: the game is live" : "AP: the game is not live (menu or loading); holding deliveries");
@@ -2715,10 +3438,14 @@ static void ApTick() {
         else {
             // A load throws away and rebuilds most of what the plugin has found; forget it all.
             g_ap_watched_missions.clear();
+            g_ap_mission_by_name.clear();   // old addresses: never written through after a load
+            g_ap_deathlink_pending = false; // one that was still waiting must not kill Chuck after the load
             InterlockedExchange(&g_ap_player, 0);
             g_ap_party = 0;
             g_ap_hud = 0;
             g_ap_level_seen = 0;
+            g_ap_posters_level = "-";
+            g_ap_doors_level = "-";
             g_ap_naked_def = 0;
             g_ap_naked_search_misses = 0;
             // A DeathLink that was waiting for Chuck's death is over: the load undid it.
@@ -2726,19 +3453,30 @@ static void ApTick() {
                 g_ap_ignore_death_until = 0;
         }
     }
-    if (!live || !g_ap_in_play)
+    if (!live || !g_ap_in_play) {
+        InterlockedExchange(&g_ap_clock_wall, -1);   // a load sets the clock itself
+        // A clock that was being held stays held through the menu and the load: the game's own clock would
+        // otherwise run for the few seconds until play is live again, a little further past the hold every time.
+        if (ApStateGet("held_case") != 0)
+            ApSetClockRate(0);
         return;
+    }
 
+    ApNoteGates(items);   // collectible gates and area keys received, for the clock hold and the locks below
+    ApWatchMissions();    // before the clock hold: it goes by the missions' states, and a load has just moved them all
     // The timer option, or a stopped clock while a case waits for its gate item. A single read when nothing changes.
     ApSetClockRate(ApGateHoldsClock(now) ? 0 : g_ap_option_clock_rate);
     ApRunSecondClock(now);
     ApHoldStats(stats);
     ApHoldCardsAndMoves(stats);
     ApWriteLive(stats, now);
-    ApWatchMissions();
     ApKeepTimersFull(now);
     ApReportExpiries();
     ApCheckCounters();
+    ApHoldPosters(now);
+    ApHoldDoors(now);
+    ApDoWarp();
+    ApHeavyBootsTick(now);
     ApCheckLevel(stats);
 
     if (g_ap_deathlink_pending)

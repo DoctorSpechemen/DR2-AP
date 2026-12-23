@@ -4,8 +4,8 @@ struct ApTextCheck { int text_id; const char* location; };
 struct ApSurvivor { const char* internal_name; const char* location; };
 struct ApItem { const char* name; int kind; int value; int progression; };
 
-enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap, kApItemUpgrade, kApItemComboCard, kApItemMove, kApItemKey };
-enum { kApTrapNaked = 1, kApTrapButterfingers, kApTrapAmbush, kApTrapWrongNumber, kApTrapSickness };
+enum { kApItemMoney = 1, kApItemPP, kApItemZombrex, kApItemCaseGate, kApItemTrap, kApItemUpgrade, kApItemComboCard, kApItemMove, kApItemKey, kApItemUnlock, kApItemAreaKey };
+enum { kApTrapNaked = 1, kApTrapAmbush = 3, kApTrapWrongNumber = 4, kApTrapHeavyBoots = 6 };
 
 // Story cases in order. A case is finished once its own "Completed" and the next entry's "Activated" were seen.
 static const ApTextCheck kApCases[] = {
@@ -162,14 +162,14 @@ static const ApCounterCheck kApCounterChecks[] = {
     { "AP_Poster_SnowballCannon", "Movie Poster: Snowball Cannon" },
 };
 
-static const int kApKillMilestones[] = { 50, 100, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000 };
+static const int kApKillMilestones[] = { 50, 100, 200, 400, 500, 666, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000 };
 static const char* const kApKillLocations[] = {
     "Kill 50 Zombies",
     "Kill 100 Zombies",
-    "Kill 250 Zombies",
+    "Kill 200 Zombies",
+    "Kill 400 Zombies",
     "Kill 500 Zombies",
-    "Kill 750 Zombies",
-    "Kill 1,000 Zombies",
+    "Kill 666 Zombies",
     "Kill 1,500 Zombies",
     "Kill 2,000 Zombies",
     "Kill 3,000 Zombies",
@@ -185,6 +185,7 @@ static const int kApMaxSprayChecks = 33;      // locations: "Zombrex Poster Spra
 static const int kApMaxKateyGifts = 11;       // locations: "Katey's Gift <n>", n from 1
 static const int kApMaxZombrexChecks = 8;     // locations: "Zombrex Found <n>", n from 1
 static const int kApZombrexKeyItem = 85001;
+static const int kApHeavyBootsSeconds = 20;
 
 // name, kind, value, progression (1 = Archipelago progression item: purple message box)
 static const int kApLastCase = 7;
@@ -212,10 +213,8 @@ static const ApItem kApItems[] = {
     { "5,000 PP", kApItemPP, 5000, 0 },
     { "10,000 PP", kApItemPP, 10000, 0 },
     { "Naked Trap", kApItemTrap, kApTrapNaked, 0 },
-    { "Butterfingers Trap", kApItemTrap, kApTrapButterfingers, 0 },
     { "Ambush Trap", kApItemTrap, kApTrapAmbush, 0 },
     { "Wrong Number Trap", kApItemTrap, kApTrapWrongNumber, 0 },
-    { "Sickness Trap", kApItemTrap, kApTrapSickness, 0 },
     { "Health Upgrade", kApItemUpgrade, 0x5C, 0 },   // value = where it is in the stats block
     { "Inventory Slot", kApItemUpgrade, 0x60, 0 },   // value = where it is in the stats block
     { "Attack Upgrade", kApItemUpgrade, 0x54, 0 },   // value = where it is in the stats block
@@ -286,6 +285,18 @@ static const ApItem kApItems[] = {
     { "Move: Power Bomb", kApItemMove, 12, 0 },   // value = move number (text id less 2225)
     { "Move: DDT", kApItemMove, 13, 0 },   // value = move number (text id less 2225)
     { "Move: Curb Stomp", kApItemMove, 15, 0 },   // value = move number (text id less 2225)
+    { "Katey's Gift Gate", kApItemUnlock, 1, 1 },   // the client holds those checks; 1 gifts, 2 movie posters, 3 Zombrex posters
+    { "Movie Poster Gate", kApItemUnlock, 2, 1 },   // the client holds those checks; 1 gifts, 2 movie posters, 3 Zombrex posters
+    { "Zombrex Poster Gate", kApItemUnlock, 3, 1 },   // the client holds those checks; 1 gifts, 2 movie posters, 3 Zombrex posters
+    { "Fortune City Key", kApItemAreaKey, 0, 1 },   // value = index in kApAreaKeys
+    { "South Plaza Key", kApItemAreaKey, 1, 1 },   // value = index in kApAreaKeys
+    { "Americana Casino Key", kApItemAreaKey, 2, 1 },   // value = index in kApAreaKeys
+    { "Palisades Mall Key", kApItemAreaKey, 3, 1 },   // value = index in kApAreaKeys
+    { "Atlantica Casino Key", kApItemAreaKey, 4, 1 },   // value = index in kApAreaKeys
+    { "Yucatan Casino Key", kApItemAreaKey, 5, 1 },   // value = index in kApAreaKeys
+    { "Slot Ranch Key", kApItemAreaKey, 6, 1 },   // value = index in kApAreaKeys
+    { "Underground Key", kApItemAreaKey, 7, 1 },   // value = index in kApAreaKeys
+    { "Heavy Boots Trap", kApItemTrap, kApTrapHeavyBoots, 0 },
 };
 
 // When each case runs out, in seconds on the game's clock: mission, what to call it, deadline.
@@ -358,6 +369,120 @@ static const struct { float x, y, z; } kApPawnshops[] = {
     { -205.929f, -3.235f, 43.035f },   // platinum_strip
     { 266.984f, 7.753f, -195.046f },   // palisades
     { -129.592f, 6.958f, -113.838f },   // royal_flush
+};
+
+// Area keys (an option). kApAreaKeys: each key (bit = index), the word its area's own files carry, and the
+// bridge mission's AP_Lock_<index> / AP_Unlock_<index>. kApAreas / kApAreaLinks: the city's areas and the doors
+// between them (key = the kApAreaKeys index that opens it, -1 never locked). kApCaseAreas: the areas (bits by
+// kApAreas index) each case's own missions use; a case waits until it can reach them all.
+// unlock: the bridge has an AP_Unlock_<index>; story_doors: some of its doors are left to the story.
+static const struct { const char* item; const char* word; bool unlock; bool story_doors; } kApAreaKeys[] = {
+    { "Fortune City Key", "fortune", true, true },
+    { "South Plaza Key", "south", false, true },
+    { "Americana Casino Key", "americana", true, true },
+    { "Palisades Mall Key", "palisades", true, true },
+    { "Atlantica Casino Key", "atlantica", true, false },
+    { "Yucatan Casino Key", "yucatan", true, false },
+    { "Slot Ranch Key", "slot_ranch", true, false },
+    { "Underground Key", "underground", true, true },
+};
+// needs: keys an area needs beside its own (bits by kApAreaKeys index).
+static const struct { const char* name; int key; unsigned needs; } kApAreas[] = {
+    { "americana", 2, 0x00 },
+    { "arena", -1, 0x00 },
+    { "atlantica", 4, 0x00 },
+    { "food", 6, 0x00 },
+    { "lab", -1, 0x00 },
+    { "outside", 0, 0x00 },
+    { "palisades", 3, 0x00 },
+    { "royal_flush", -1, 0x00 },
+    { "safe_house", -1, 0x00 },
+    { "south_plaza", 1, 0x07 },
+    { "underground", 7, 0x00 },
+    { "yucatan", 5, 0x00 },
+};
+static const int kApStartArea = 8;
+static const struct { int a, b; } kApAreaLinks[] = {
+    { 8, 7 },   // safe_house - royal_flush
+    { 7, 0 },   // royal_flush - americana
+    { 7, 5 },   // royal_flush - outside
+    { 7, 3 },   // royal_flush - food
+    { 7, 10 },   // royal_flush - underground
+    { 0, 5 },   // americana - outside
+    { 1, 5 },   // arena - outside
+    { 9, 5 },   // south_plaza - outside
+    { 2, 5 },   // atlantica - outside
+    { 2, 6 },   // atlantica - palisades
+    { 11, 5 },   // yucatan - outside
+    { 11, 3 },   // yucatan - food
+    { 11, 6 },   // yucatan - palisades
+    { 3, 5 },   // food - outside
+    { 6, 4 },   // palisades - lab
+};
+// The clock waits just before the end of the earliest of these not yet finished (see Data.py, CASE_ENDS).
+static const struct { const char* mission; int number; long long end; const char* label; } kApCaseEnds[] = {
+    { "Zombrex1GiveZombrex", 1, 28800, "give Katey her Zombrex" },
+    { "Case1-1", 1, 32400, "finish Case 1-1" },
+    { "Case1-2", 1, 61200, "finish Case 1-2" },
+    { "Case1-3", 1, 61200, "finish Case 1-3" },
+    { "Case1-4", 1, 61200, "finish Case 1-4" },
+    { "Case2-1", 2, 73800, "finish Case 2-1" },
+    { "Case2-2", 2, 106200, "finish Case 2-2" },
+    { "Case3-1", 3, 126000, "finish Case 3-1" },
+    { "Case3-2", 3, 162000, "finish Case 3-2" },
+    { "Case4-1", 4, 183600, "finish Case 4-1" },
+    { "Case5-1", 5, 244800, "finish Case 5-1" },
+    { "Case5-2", 5, 273600, "finish Case 5-2" },
+    { "Case6-1", 6, 295200, "finish Case 6-1" },
+    { "Case6-2", 6, 320400, "finish Case 6-2" },
+    { "Case6-3", 6, 320400, "finish Case 6-3" },
+    { "Case6-4", 6, 320400, "finish Case 6-4" },
+    { "Case7-1", 7, 345601, "finish Case 7-1" },
+    { "Case7-2", 7, 345601, "finish Case 7-2" },
+    { "Case7-3", 7, 345601, "finish Case 7-3" },
+    { "TheFacts", 7, 370772, "finish The Facts" },
+    { "Overtime", 7, 388806, "finish Overtime" },
+};
+static const struct { int number; unsigned areas; } kApCaseAreas[] = {
+    { 1, 0x0223 },
+    { 2, 0x0440 },
+    { 3, 0x0829 },
+    { 4, 0x0800 },
+    { 5, 0x0220 },
+    { 6, 0x0420 },
+    { 7, 0x0E70 },
+};
+static const long long kApCase1Start = 25200;
+
+// Teleport (the client's /warp n): each place's name, run as the bridge mission's AP_Warp_<n>; and the words of
+// the areas Chuck may warp from (never a boss fight, a rooftop or the TIR stage).
+static const char* const kApWarpNames[] = {
+    "Safe House",
+    "Royal Flush Plaza",
+    "Americana Casino",
+    "Fortune City Arena",
+    "South Plaza",
+    "Fortune Park",
+    "Silver Strip",
+    "Platinum Strip",
+    "Slot Ranch Casino",
+    "Yucatan Casino",
+    "Palisades Mall",
+    "Atlantica Casino",
+    "Underground",
+};
+static const char* const kApWarpFrom[] = {
+    "safehouse",
+    "royal_flush",
+    "americana",
+    "arena",
+    "south_plaza",
+    "fortune",
+    "slot_ranch",
+    "yucatan",
+    "palisades",
+    "atlantica",
+    "underground",
 };
 
 // Where the Zombrex posters hang, in the game's world. The index is shared with the tracker.

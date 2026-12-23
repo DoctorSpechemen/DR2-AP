@@ -4,7 +4,7 @@
 
 An [Archipelago](https://archipelago.gg) multiworld randomizer for **Dead Rising 2** (PC, Steam).
 
-**Status: Beta 1.0.** Solo and group games have been played. Please report any problems you find.
+**Status: Beta 1.1.** Solo and group games have been played. Please report any problems you find.
 
 Not affiliated with Capcom. **No game files are included**: you need your own copy of Dead Rising 2 on Steam.
 
@@ -14,8 +14,7 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 > **This project is made with heavy use of AI.** It was built by DoctorSpechemen working with Claude, an AI model
 > made by Anthropic.
 >
-> - About 75% AI, 25% human.** The idea, the design decisions and all in-game testing 
-
+> - **About 75% AI, 25% human.** The idea, the design decisions and all in-game testing are the human's.
 
 ## Install
 
@@ -23,10 +22,11 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 
 1. **Turn off Steam Cloud** for Dead Rising 2 (right-click the game in Steam, Properties, General).
 2. Download the zip from [Releases](../../releases) and copy everything in its `game` folder into your Dead Rising 2
-   folder. ([ClownDR2Fix](https://github.com/Clownacy/ClownDR2Fix) is included.)
+   folder, including the `data` folder inside it. ([ClownDR2Fix](https://github.com/Clownacy/ClownDR2Fix) is
+   included.)
 3. Double-click `dr2.apworld` to install it.
 
-## Play  -  please read warning below 
+## Play - please read the warning below
 
 1. Edit `Dead Rising 2.yaml` (at least your name), then generate and host as usual.
 2. **With the game closed**, open **Dead Rising 2 Client** from the Archipelago Launcher and connect. The first
@@ -43,36 +43,34 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 
 ## Case gates and timers
 
-Dead Rising 2 runs on a 72-hour clock. This mod changes how it works so nothing important can run out on you:
-
-- **Case gates:** six **Progressive Case Gate** items are hidden somewhere in the multiworld. Each one you receive
-  opens the next case (the first opens Case 2, the next Case 3, and so on up to Case 7). They can be in your world
-  or anyone else's.
-- **The clock waits for you:** just before a case you haven't opened yet, the clock stops. It starts again the
-  moment the next gate arrives. Until then, survivor and psychopath missions from that stretch of time keep coming
-  up, so there's still something to do.
-- **No timers run out:** cases, survivors and psychopaths keep a full timer until you finish them. Survivors can
-  still die, so keep them safe. New missions show up as you finish the ones you have.
-- **Katey still needs Zombrex** every morning between 7:00 and 8:00 AM, as in the normal game.
+- **Case gates:** six **Progressive Case Gate** items are hidden in the multiworld. Each one opens the next case.
+- **The clock waits for you:** it stops before a case you haven't opened yet, and before a case would run out of time.
+  Side missions keep coming while you wait.
+- **Missions don't time out**, but survivors can still die.
+- **Katey still needs Zombrex** every morning between 7:00 and 8:00 AM.
 
 ## What's randomized
 
-- **Checks:** cases, psychopaths, survivors, Katey's gifts, movie posters, kill milestones, level-ups, Zombrex,
-  Zombrex posters and pawnshop gift baskets
-- **Items:** Progressive Case Gates, stat upgrades, vehicle keys, money, PP and Zombrex (combo cards and moves are
-  optional)
-- **Traps:** Naked, Ambush, Wrong Number
-- **Goals:** The Facts or Overtime
-- **DeathLink**, and a tracker page (type `/tracker` in the client)
+- **Checks:** cases, psychopaths, survivors, Katey's gifts, movie posters, zombie kills, level-ups, Zombrex, Zombrex
+  posters and pawnshop gift baskets
+- **Items:** case gates, stat upgrades, vehicle keys, money, PP and Zombrex. Optional: combo cards, moves and area keys
+- **Collectible gates:** Katey's gifts, movie posters and Zombrex posters each need their gate item before they count
+- **Traps:** Naked, Ambush, Wrong Number (Heavy Boots is off by default while it's tested)
+- **Goals:** The Facts, Overtime, Savior (rescue survivors) or Psychopath Hunter
+- **DeathLink** is supported
+
+In the client, type `/tracker` for the tracker page and `/warp` to teleport.
 
 ## If something goes wrong
 
 - **The client can't find the game:** type `/gamedir` followed by your Dead Rising 2 folder.
+- **Characters look like flat, solid colours:** the `data` folder from the zip's `game` folder wasn't copied. Copy the
+  whole `game` folder into the game again.
 - **The game won't start after installing:** install the
   [Microsoft Visual C++ Redistributable (x86)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist),
   which ClownDR2Fix needs.
-- **The client says the game's data file could not be read:** in Steam, verify the game's files, then open the client
-  again.
+- **The client says the game's data file is damaged or could not be read:** do what it says (usually: verify the
+  game's files in Steam), then open the client again.
 
 More help, client commands and known issues: [setup guide](apworld/dr2/docs/setup_en.md).
 

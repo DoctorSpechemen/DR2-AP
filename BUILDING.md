@@ -42,8 +42,10 @@ Changing values is safe, and so is changing `AP_Bridge`. See "Rules learned the 
 1. Package the world with Archipelago's **Build APWorlds** launcher component (from source:
    `python Launcher.py "Build APWorlds" -- "Dead Rising 2"`), with `apworld/dr2` copied to `worlds/dr2` and the game's
    logo added as `icon.png`. Don't zip it by hand: the builder adds the `version` fields Archipelago needs to load it.
-2. The release zip holds `game/` (`dinput8.dll`, `DR2Fix.asi`, `DR2AP.asi`, `DR2AP_core.dll`, `dr2_ap_chime.wav`),
-   `dr2.apworld`, `Dead Rising 2.yaml` from `release/`, and `licenses/`.
+2. The release zip holds `game/` (`dinput8.dll`, `DR2Fix.asi`, `DR2AP.asi`, `DR2AP_core.dll`, `dr2_ap_chime.wav`,
+   and `data/shaders/deadrising-ps-base.big`), `dr2.apworld`, `Dead Rising 2.yaml` from `release/`, and `licenses/`.
+   **`DR2Fix.asi` and the shader archive must come from the same ClownDR2Fix commit**: `DR2Fix.asi` makes the game load
+   that archive, and without it characters render as flat colours.
 
 ## Tests
 
