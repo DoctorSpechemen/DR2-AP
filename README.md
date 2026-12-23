@@ -61,6 +61,33 @@ Not affiliated with Capcom. **No game files are included**: you need your own co
 
 In the client, type `/tracker` for the tracker page and `/warp` to teleport.
 
+# Co-op
+
+Dead Rising 2's own online co-op works with the mod. It has been played for a few hours, with both players taking turns hosting.
+
+## Setup
+
+1. Both of you install the mod (same version).
+2. Generate with **one** YAML.
+3. Both open the Dead Rising 2 Client and connect with the **same slot name**.
+4. Start the game, then have your friend join as usual.
+
+## What works
+
+- Either player can host
+- Both players get the items
+- The clock stops for both players
+- Things the joining player does seem to count as checks too
+
+## Good to know
+
+- **Crash when joining?** Close the game and type `/gamedir` followed by your Dead Rising 2 folder in the client, then try again. This happens if your game isn't in the usual Steam folder.
+- **DeathLink:** you share a slot, so one death can kill you both. Type `/deathlink off` in both clients to turn it off.
+- **A check is already done?** If another player finishes and collects their items, any check holding one is marked done early.
+
+Co-op is still new, so please report anything odd.
+
+
 ## If something goes wrong
 
 - **The client can't find the game:** type `/gamedir` followed by your Dead Rising 2 folder.
